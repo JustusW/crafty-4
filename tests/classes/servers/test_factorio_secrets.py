@@ -302,7 +302,8 @@ def test_missing_file_is_not_a_rejection(tmp_path):
     _, problem, rejected, _ = credentials_status(tmp_path / "absent.json")
     assert not rejected
     assert problem == (
-        f"there is no factorio.com credentials file at {tmp_path / 'absent.json'}"
+        f"there is no factorio.com credentials file at {tmp_path / 'absent.json'} "
+        "(a superuser sets them in Panel Config > Factorio)"
     )
     assert credentials_status("")[1] == "no factorio.com credentials file is configured"
 

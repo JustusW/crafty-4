@@ -276,7 +276,7 @@ def render_runtime_settings(
             settings.pop(key)
             warnings.append(
                 f"config/server-settings.json contains '{key}'; ignored. "
-                "Credentials belong in the admin's credentials file."
+                "Credentials belong in Panel Config > Factorio."
             )
     target = Path(target)
     inside = target.resolve().is_relative_to(server_path)

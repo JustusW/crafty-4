@@ -21,7 +21,7 @@ Open *Create New Server* and choose the **Factorio** tab. The wizard asks for:
 | Factorio version | `stable` (factorio.com's stable channel), `experimental`, a series such as `2.0` (the newest 2.0.x), or an exact version such as `2.0.77` |
 | Game port (UDP) | default `34197` |
 | Name in the server browser, description, max players, game password | written to `config/server-settings.json` |
-| List in the public server browser | needs the credentials file (see below) |
+| List in the public server browser | needs the factorio.com credentials (Panel Config > Factorio, see below) |
 | Mods | names of mods to fetch from the portal, one per line. Pin a version with `name==1.2.3` |
 | Expansion | enables or disables `space-age`, `quality` and `elevated-rails` |
 | Weekly map reset | day and time (in Crafty's timezone), and whether every new map gets a new random seed |
@@ -85,7 +85,7 @@ There are two ways to add mods. Both go through the same checks.
    `crafty-factorio.json`. Crafty fetches the newest release built for the
    installed Factorio version, or the pinned version, together with its
    required dependencies. Crafty verifies the portal's SHA-1 checksum. This
-   needs the credentials file.
+   needs the factorio.com credentials.
 2. **Zip upload.** Upload `name_version.zip` with Crafty's *Files* tab into
    `mods/`. Or, as the admin on the host, copy it into `mods-incoming/`. On
    the next start, map reset or *Update mods*:
@@ -117,44 +117,58 @@ is refused and the terminal says why. For example:
 
 Because of this check, Factorio does not crash in a loop under crash detection.
 
-## The factorio.com credentials file (secret)
+## The factorio.com credentials (secret)
 
 Only two features need a factorio.com account: downloading mods from the
-portal, and listing the server publicly. Without the credentials file,
+portal, and listing the server publicly. Without the credentials,
 everything else works, the server starts unlisted, and players join by
 address.
 
-1. Create the file. It must be readable only by the user Crafty runs as:
+1. Enter them in the panel. As a superuser, open **Panel Config > Factorio**,
+   enter the factorio.com username and token, and click **Save**. You find
+   the token on factorio.com under your profile. Use the token, not the
+   password.
 
-   ```sh
-   install -m 600 -o crafty -g crafty /dev/null /var/opt/minecraft/crafty/crafty-4/app/config/factorio-credentials.json
-   ```
+   - The page shows the username and only whether a token is set. The token
+     field is never pre-filled; **Replace token** opens an empty field for a
+     new one. Saving with an empty token field keeps the stored token, so the
+     username can be changed alone.
+   - **Clear credentials** deletes the stored credentials.
+   - Only superusers (including a superuser's full-access API key) can see,
+     save or clear them. The route is
+     `/api/v2/crafty/config/factorio_credentials/` (`GET`, `PATCH`
+     `{"username", "token"}`, `DELETE`). From the browser it requires
+     Crafty's XSRF token, like the other panel forms.
+   - Saves and clears go to the audit log with the username, never the
+     token.
 
-   Then put this content into it, with your own username and token (the
-   values below are placeholders):
+2. Storage. The panel writes a JSON file, which stays the storage format:
 
    ```json
    {"username": "<factorio.com username>", "token": "<factorio.com token>"}
    ```
 
-   You find the token on factorio.com under your profile. Use the token, not
-   the password.
+   It is written atomically (temporary file in the same folder, then one
+   rename) and has mode 0600 from the moment it exists. Writing the file by
+   hand still works, but is no longer needed.
 
-2. Choose where the file lives. Crafty looks in this order:
+3. Where the file lives. Crafty reads and writes it in this order:
    - the `CRAFTY_FACTORIO_CREDENTIALS` environment variable;
    - `"factorio_credentials_file"` in `app/config/config.json`;
    - `app/config/factorio-credentials.json`.
 
-   Crafty never reads the location from the server directory, because anyone
-   with file permissions for the server can edit that directory.
+   The panel shows the path it uses. Crafty never reads the location from
+   the server directory, because anyone with file permissions for the server
+   can edit that directory.
 
-3. If group or others can read the file, Crafty tightens it to 0600 itself
-   and logs one INFO line, `tightened <path> to 0600`. If Crafty may not
-   change the mode because another user owns the file, it shows a WARNING
-   with the reason in the server terminal and still uses the file. A loose
-   file mode never switches a feature off. A file that cannot work is
-   reported in the terminal with the exact reason, and the listing stays
-   off: unreadable, invalid JSON, or a missing or empty username or token.
+4. If group or others can read the file (for example after it was edited by
+   hand), Crafty tightens it to 0600 itself and logs one INFO line,
+   `tightened <path> to 0600`. If Crafty may not change the mode because
+   another user owns the file, it shows a WARNING with the reason in the
+   server terminal and still uses the file. A loose file mode never switches
+   a feature off. A file that cannot work is reported in the terminal and on
+   the panel page with the exact reason, and the listing stays off:
+   unreadable, invalid JSON, or a missing or empty username or token.
 
 How the token is protected:
 
@@ -166,6 +180,8 @@ How the token is protected:
 - If the start command is edited to point `--server-settings` inside the
   server directory, Crafty does not inject the credentials and turns the
   public listing off.
+- No response, page, audit entry or error message contains the token.
+  Invalid input is rejected with fixed messages that do not quote it.
 - Every Crafty log handler masks the token as `***`. This includes urllib3's
   debug lines for portal downloads. Errors from portal requests are reported
   without the URL.

@@ -20,6 +20,7 @@ from app.classes.models.servers import Servers
 from app.classes.models.server_permissions import EnumPermissionsServer
 from app.classes.models.crafty_permissions import EnumPermissionsCrafty
 from app.classes.models.management import HelpersManagement
+from app.classes.servers.factorio_secrets import credentials_path, credentials_summary
 from app.classes.controllers.roles_controller import RolesController
 from app.classes.helpers.helpers import Helpers, MASTER_CONFIG
 from app.classes.shared.main_models import DatabaseShortcuts
@@ -1043,6 +1044,16 @@ class PanelHandler(BaseHandler):
 
                 page_data["active_link"] = "config_json"
                 template = "panel/config_json.html"
+
+        elif page == "factorio_credentials":
+            if superuser:
+                # Only the username and whether a token is set; the token
+                # itself never reaches the page.
+                page_data["factorio_credentials"] = credentials_summary(
+                    credentials_path(self.helper)
+                )
+                page_data["active_link"] = "factorio_credentials"
+                template = "panel/factorio_credentials.html"
 
         elif page == "custom_login":
             if superuser:

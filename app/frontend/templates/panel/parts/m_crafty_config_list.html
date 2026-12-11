@@ -10,6 +10,8 @@
                 <i class="ph-bold ph-code"></i> Config.json</a>
             <a class="dropdown-item {% if data['active_link'] == 'custom_login' %}active{% end %}" href="/panel/custom_login" role="tab" aria-selected="false">
                 <i class="ph-bold ph-palette"></i> Custom Login</a>
+            <a class="dropdown-item {% if data['active_link'] == 'factorio_credentials' %}active{% end %}" href="/panel/factorio_credentials" role="tab" aria-selected="false">
+                <i class="ph-bold ph-key"></i> {{ translate('factorioCredentials', 'tab', data['lang'], False) }}</a>
         </div>
     </div>
 </div>
