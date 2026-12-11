@@ -11,4 +11,8 @@
         <a class="nav-link {% if data['active_link'] == 'custom_login' %}active{% end %}" href="/panel/custom_login" role="tab" aria-selected="false">
             <i class="ph-bold ph-palette"></i>{{ translate('panelConfig', 'custom', data['lang']) }}</a>
     </li>
+    <li class="nav-item term-nav-item">
+        <a class="nav-link {% if data['active_link'] == 'factorio_credentials' %}active{% end %}" href="/panel/factorio_credentials" role="tab" aria-selected="false">
+            <i class="ph-bold ph-key"></i>{{ translate('factorioCredentials', 'tab', data['lang'], False) }}</a>
+    </li>
 </ul>

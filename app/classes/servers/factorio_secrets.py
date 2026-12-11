@@ -4,7 +4,10 @@ The factorio.com username and token unlock mod downloads from the mod portal
 and the public server listing. They are a secret of the Crafty admin, so:
 
 * they are read only from a file the admin configures (never from the
-  per-server directory, which users with file permissions can edit);
+  per-server directory, which users with file permissions can edit); a
+  superuser sets or clears them in the panel (Panel Config > Factorio), which
+  writes that file with ``save_credentials`` / ``clear_credentials``;
+* the file is written atomically and is 0600 from the moment it exists;
 * a file readable by group or others is tightened to 0600 (POSIX); if Crafty
   may not, it warns and still uses the file;
 * the token never goes on a command line, and every logging handler gets a
@@ -20,6 +23,7 @@ import os
 import json
 import stat
 import logging
+import tempfile
 import threading
 from pathlib import Path
 from typing import NamedTuple
@@ -240,6 +244,138 @@ def credentials_status(path) -> CredentialsStatus:
         return CredentialsStatus(None, str(why), True, notes)
     if credentials is None:
         return CredentialsStatus(
-            None, f"there is no factorio.com credentials file at {path}", False, []
+            None,
+            f"there is no factorio.com credentials file at {path} "
+            "(a superuser sets them in Panel Config > Factorio)",
+            False,
+            [],
         )
     return CredentialsStatus(credentials, None, False, notes)
+
+
+# Limits for values entered in the panel. factorio.com tokens are 30 hex
+# characters; the bounds only keep garbage out.
+USERNAME_MAX = 100
+TOKEN_MIN = 8
+TOKEN_MAX = 200
+
+
+def _clean_username(username) -> str:
+    if not isinstance(username, str):
+        raise CredentialsError("the username must be text")
+    username = username.strip()
+    if not username:
+        raise CredentialsError("the username is empty")
+    if len(username) > USERNAME_MAX:
+        raise CredentialsError(f"the username is longer than {USERNAME_MAX} characters")
+    if any(ord(char) < 32 or ord(char) == 127 for char in username):
+        raise CredentialsError("the username contains control characters")
+    return username
+
+
+def _clean_token(token) -> str:
+    """Validate a new token. Messages never quote it."""
+    if not isinstance(token, str):
+        raise CredentialsError("the token must be text")
+    token = token.strip()
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in token):
+        raise CredentialsError("the token contains spaces or control characters")
+    if not TOKEN_MIN <= len(token) <= TOKEN_MAX:
+        raise CredentialsError(
+            f"the token must be {TOKEN_MIN} to {TOKEN_MAX} characters long"
+        )
+    return token
+
+
+def _write_private(path: Path, text: str) -> None:
+    """Write ``text`` to ``path`` atomically; the file is 0600 throughout.
+
+    The data goes into a temporary file in the same directory, which
+    ``mkstemp`` creates with mode 0600, and then replaces ``path`` in one
+    rename. Readers see the old file or the new one, never a partial or
+    world-readable one.
+    """
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(
+        prefix=f".{path.name}.", suffix=".tmp", dir=path.parent
+    )
+    try:
+        if os.name == "posix":
+            os.fchmod(handle, 0o600)
+        with os.fdopen(handle, "w", encoding="utf-8") as file:
+            file.write(text)
+            file.flush()
+            os.fsync(file.fileno())
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.unlink(temporary)
+        except OSError:
+            pass
+        raise
+    if os.name == "posix":
+        try:
+            directory = os.open(path.parent, os.O_RDONLY)
+        except OSError:
+            return
+        try:
+            os.fsync(directory)
+        except OSError:
+            pass
+        finally:
+            os.close(directory)
+
+
+def save_credentials(path, username, token=None) -> FactorioCredentials:
+    """Store the factorio.com username and token in the credentials file.
+
+    An empty or missing ``token`` keeps the stored token, so the username can
+    be changed alone; without a stored token that is an error. The file is
+    written atomically with mode 0600 (see ``_write_private``).
+
+    Raises:
+        CredentialsError: a value is not acceptable, or the token is to be
+            kept but there is none. Messages never contain the token.
+        OSError: the file cannot be written. The token is not in the message.
+    """
+    path = Path(path)
+    username = _clean_username(username)
+    if token is None or (isinstance(token, str) and not token.strip()):
+        current = load_credentials(path)
+        if current is None:
+            raise CredentialsError("no token is stored yet: enter the token")
+        token = current.token
+    else:
+        token = _clean_token(token)
+    credentials = FactorioCredentials(username, token)  # registers the secret
+    _write_private(
+        path, json.dumps({"username": username, "token": token}, indent=2) + "\n"
+    )
+    logger.info("stored the factorio.com credentials in %s", path)
+    return credentials
+
+
+def clear_credentials(path) -> bool:
+    """Delete the credentials file. Returns False if there was none."""
+    path = Path(path)
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        return False
+    logger.info("removed the factorio.com credentials file %s", path)
+    return True
+
+
+def credentials_summary(path) -> dict:
+    """What the panel may show: the username and whether a token is set.
+
+    Never contains the token.
+    """
+    status = credentials_status(path)
+    credentials = status.credentials
+    return {
+        "path": str(path),
+        "username": credentials.username if credentials else "",
+        "token_set": credentials is not None,
+        "problem": status.problem if status.rejected else None,
+    }
