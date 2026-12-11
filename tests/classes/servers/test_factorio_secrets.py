@@ -14,6 +14,7 @@ from app.classes.servers import factorio
 from app.classes.servers.factorio_secrets import (
     CredentialsError,
     FactorioCredentials,
+    credentials_status,
     load_credentials,
     redact,
 )
@@ -210,3 +211,155 @@ def test_prepare_start_never_writes_token_into_server_dir(tmp_path):
         if path.is_file():
             assert FAKE_TOKEN not in path.read_bytes().decode(errors="ignore"), path
     assert FAKE_TOKEN not in command
+
+
+# ---------------------------------------------- why the credentials are not used
+def write_raw(path, text, mode=0o600):
+    path.write_text(text)
+    os.chmod(path, mode)
+    return path
+
+
+@posix_only
+@pytest.mark.parametrize(
+    "text, mode, reason",
+    [
+        (
+            json.dumps({"username": FAKE_USER, "token": FAKE_TOKEN}),
+            0o644,
+            "is readable by others (mode 0644); chmod 600 it",
+        ),
+        (
+            f'{{"username": "{FAKE_USER}", "token": "{FAKE_TOKEN}"',
+            0o600,
+            "is not valid JSON",
+        ),
+        ('["a list"]', 0o600, "is not a JSON object"),
+        (json.dumps({"username": FAKE_USER}), 0o600, "has no 'token'"),
+        (json.dumps({"token": FAKE_TOKEN}), 0o600, "has no 'username'"),
+        (
+            json.dumps({"username": " ", "token": FAKE_TOKEN}),
+            0o600,
+            "has an empty 'username'",
+        ),
+    ],
+    ids=["mode-0644", "invalid-json", "not-object", "no-token", "no-username", "empty"],
+)
+def test_rejected_file_says_exactly_why(tmp_path, text, mode, reason):
+    path = write_raw(tmp_path / "creds.json", text, mode)
+
+    credentials, problem, rejected = credentials_status(path)
+
+    assert credentials is None and rejected
+    assert problem == f"the factorio.com credentials file {path} {reason}"
+    assert FAKE_TOKEN not in problem
+
+
+@posix_only
+def test_unreadable_file_says_so(tmp_path):
+    if os.geteuid() == 0:
+        pytest.skip("root reads any file")
+    path = write_raw(tmp_path / "creds.json", "{}", 0o000)
+    _, problem, rejected = credentials_status(path)
+    assert rejected
+    assert problem.endswith("cannot be read (PermissionError)")
+
+
+def test_missing_file_is_not_a_rejection(tmp_path):
+    _, problem, rejected = credentials_status(tmp_path / "absent.json")
+    assert not rejected
+    assert problem == (
+        f"there is no factorio.com credentials file at {tmp_path / 'absent.json'}"
+    )
+    assert credentials_status("")[1] == "no factorio.com credentials file is configured"
+
+
+def make_runtime(tmp_path, creds_file, messages):
+    server = tmp_path / "server"
+    factorio.write_initial_files(server, name="x", public=True)
+    install_fake_game(server, "2.0.77")
+    rt = factorio.FactorioRuntime(
+        server,
+        "srv",
+        tmp_path / "config",
+        creds_file,
+        notify=messages.append,
+        popen=FakePopen(),
+        mod_manager=ModManager(ModPortal(FakeSession({}), "https://mods.test")),
+    )
+    command = factorio.build_launch_command(
+        factorio.runtime_settings_path(tmp_path / "config", "srv"), 34197
+    )
+    return server, rt, command
+
+
+@posix_only
+def test_public_listing_warning_names_the_real_reason(tmp_path, caplog):
+    """jim's finding: a 0644 file must not be reported as 'not configured', and
+    the reason must reach the terminal at WARNING."""
+    creds_file = write_credentials(tmp_path / "creds.json", 0o644)
+    messages = []
+    _, rt, command = make_runtime(tmp_path, creds_file, messages)
+    caplog.set_level(logging.INFO)
+
+    assert rt.prepare_start(command)
+
+    expected = (
+        f"WARNING: Public listing is off: the factorio.com credentials file "
+        f"{creds_file} is readable by others (mode 0644); chmod 600 it."
+    )
+    assert any(m.startswith(expected) for m in messages), messages
+    assert not any("not configured" in m or "is configured" in m for m in messages)
+    warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
+    assert any("readable by others (mode 0644)" in r.getMessage() for r in warnings)
+
+
+def test_public_listing_warning_for_missing_file(tmp_path):
+    messages = []
+    _, rt, command = make_runtime(tmp_path, tmp_path / "absent.json", messages)
+    assert rt.prepare_start(command)
+    assert any(
+        m.startswith(
+            "WARNING: Public listing is off: there is no factorio.com "
+            "credentials file at"
+        )
+        for m in messages
+    ), messages
+
+
+@posix_only
+def test_rejected_file_is_reported_even_when_listing_is_off(tmp_path):
+    creds_file = write_raw(tmp_path / "creds.json", "{not json", 0o600)
+    messages = []
+    server, rt, command = make_runtime(tmp_path, creds_file, messages)
+    path = server / "config" / "server-settings.json"
+    settings = json.loads(path.read_text())
+    settings["visibility"]["public"] = False
+    path.write_text(json.dumps(settings))
+
+    assert rt.prepare_start(command)
+
+    assert (
+        f"WARNING: Credentials not used: the factorio.com credentials file {creds_file} is not valid JSON."
+        in messages
+    )
+    assert not any("Public listing is off" in m for m in messages)
+
+
+@posix_only
+def test_missing_mod_names_the_credentials_reason(tmp_path):
+    creds_file = write_credentials(tmp_path / "creds.json", 0o644)
+    messages = []
+    server, rt, _ = make_runtime(tmp_path, creds_file, messages)
+    config = json.loads((server / "crafty-factorio.json").read_text())
+    config["mods"] = ["some-mod"]
+    (server / "crafty-factorio.json").write_text(json.dumps(config))
+
+    rt.update_mods(update=False)
+
+    assert any(
+        "some-mod is missing and cannot be downloaded: the factorio.com "
+        "credentials file" in m
+        and "(mode 0644)" in m
+        for m in messages
+    ), messages

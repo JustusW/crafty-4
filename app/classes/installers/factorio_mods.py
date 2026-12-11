@@ -466,6 +466,7 @@ class ModManager:
         credentials: FactorioCredentials | None,
         update: bool = True,
         expansion_enabled: bool = True,
+        credentials_problem: str | None = None,
     ) -> SyncReport:
         """Fetch configured mods and their required dependencies.
 
@@ -508,7 +509,7 @@ class ModManager:
                 else:
                     report.problems.append(
                         f"Mod {spec.name} is missing and cannot be downloaded: "
-                        "no factorio.com credentials file is configured."
+                        f"{credentials_problem or 'no factorio.com credentials'}."
                     )
                 continue
             try:

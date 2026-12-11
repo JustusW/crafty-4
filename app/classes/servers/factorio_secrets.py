@@ -153,32 +153,55 @@ def load_credentials(path) -> FactorioCredentials | None:
     public listing are then unavailable, everything else still works).
 
     Raises:
-        CredentialsError: the file is readable by others, or malformed. The
-            message never contains the file's content.
+        CredentialsError: the file exists but is not used; the message says
+            why (mode, unreadable, invalid JSON, missing username or token)
+            and never contains the file's content.
     """
     if not path:
         return None
     path = Path(path)
     if not path.is_file():
         return None
+    where = f"the factorio.com credentials file {path}"
     if os.name == "posix":
-        mode = path.stat().st_mode
+        mode = stat.S_IMODE(path.stat().st_mode)
         if mode & (stat.S_IRWXG | stat.S_IRWXO):
             raise CredentialsError(
-                f"{path} is accessible by group/others "
-                f"(mode {stat.filemode(mode)}); run: chmod 600 {path}"
+                f"{where} is readable by others (mode {mode:04o}); chmod 600 it"
             )
     try:
         with open(path, "r", encoding="utf-8") as file:
-            data = json.load(file)
-        username = str(data["username"]).strip()
-        token = str(data["token"]).strip()
-    except (OSError, ValueError, KeyError, TypeError) as why:
-        # The exception text could quote the file's content: do not log it.
+            text = file.read()
+    except OSError as why:
         raise CredentialsError(
-            f"{path} must be JSON with 'username' and 'token' "
-            f"({type(why).__name__})"
+            f"{where} cannot be read ({type(why).__name__})"
         ) from None
-    if not username or not token:
-        raise CredentialsError(f"{path}: 'username' and 'token' must not be empty")
-    return FactorioCredentials(username, token)
+    try:
+        data = json.loads(text)
+    except ValueError:
+        # The exception text could quote the file's content: do not show it.
+        raise CredentialsError(f"{where} is not valid JSON") from None
+    if not isinstance(data, dict):
+        raise CredentialsError(f"{where} is not a JSON object") from None
+    values = {}
+    for key in ("username", "token"):
+        if key not in data:
+            raise CredentialsError(f"{where} has no '{key}'")
+        values[key] = str(data[key]).strip()
+        if not values[key]:
+            raise CredentialsError(f"{where} has an empty '{key}'")
+    return FactorioCredentials(values["username"], values["token"])
+
+
+def credentials_status(path) -> tuple[FactorioCredentials | None, str | None, bool]:
+    """(credentials, None, False) when usable; otherwise (None, why, rejected)
+    where rejected is True when a file exists but is not used."""
+    if not path:
+        return None, "no factorio.com credentials file is configured", False
+    try:
+        credentials = load_credentials(path)
+    except CredentialsError as why:
+        return None, str(why), True
+    if credentials is None:
+        return None, f"there is no factorio.com credentials file at {path}", False
+    return credentials, None, False

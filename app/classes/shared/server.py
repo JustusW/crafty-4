@@ -317,6 +317,8 @@ class ServerInstance:
         self.is_backingup = False
         # Held while a Factorio map reset or mod update runs.
         self.factorio_lock = threading.Lock()
+        # Module messages printed before a start, kept across the terminal reset.
+        self._factorio_pending = None
         # Reset crash and update at initialization
         self.stats_helper.server_crash_reset()
         self.stats_helper.set_update(False)
@@ -837,6 +839,9 @@ class ServerInstance:
                 self.do_steam_server_start(user_id, user_lang)
 
         out_buf = ServerOutBuf(self.helper, self.process, self.server_id)
+        if self._factorio_pending:
+            ServerOutBuf.lines[str(self.server_id)].extend(self._factorio_pending)
+        self._factorio_pending = None
 
         logger.debug(f"Starting virtual terminal listener for server {self.name}")
         threading.Thread(
@@ -1437,6 +1442,10 @@ class ServerInstance:
         """Show a Crafty/Factorio module message in the server's terminal."""
         line = f"[Crafty] {redact(message)}"
         ServerOutBuf.lines.setdefault(str(self.server_id), []).append(line)
+        if self._factorio_pending is not None:
+            # Starting the process clears the terminal; these lines are put
+            # back in front of the new process's output.
+            self._factorio_pending.append(line)
         if len(WebSocketManager().clients) > 0:
             WebSocketManager().broadcast_page_params(
                 SERVER_DETAIL_URL,
@@ -1461,14 +1470,20 @@ class ServerInstance:
         ):
             self.factorio_console("A map reset or mod update is running; not starting.")
             return False
+        if self._factorio_pending is None:
+            self._factorio_pending = []
         try:
-            return self.factorio_runtime().prepare_start(
+            ready = self.factorio_runtime().prepare_start(
                 self.settings["execution_command"]
             )
         except Exception as why:  # never crash-loop on our own preparation
             logger.exception("Factorio start preparation failed")
             self.factorio_console(f"Cannot start: {type(why).__name__}: {why}")
-            return False
+            ready = False
+        if not ready:
+            # No process starts, so the terminal is not cleared.
+            self._factorio_pending = None
+        return ready
 
     def _factorio_guarded(self, label: str, action):
         if self.settings.get("type") != "factorio":
@@ -1509,12 +1524,17 @@ class ServerInstance:
         def stop_and_wait():
             self.stop_threaded_server()
 
-        return self._factorio_guarded(
-            "Map reset",
-            lambda: self.factorio_runtime().map_reset(
-                self.check_running, stop_and_wait, start_again
-            ),
-        )
+        # Keep the reset's messages in front of the restarted server's output.
+        self._factorio_pending = []
+        try:
+            return self._factorio_guarded(
+                "Map reset",
+                lambda: self.factorio_runtime().map_reset(
+                    self.check_running, stop_and_wait, start_again
+                ),
+            )
+        finally:
+            self._factorio_pending = None
 
     def factorio_update_mods(self):
         """Fetch/update the configured mods now (applies at the next start)."""

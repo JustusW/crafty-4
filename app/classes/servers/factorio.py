@@ -44,8 +44,7 @@ from app.classes.installers.factorio_mods import (
     write_mod_list,
 )
 from app.classes.servers.factorio_secrets import (
-    CredentialsError,
-    load_credentials,
+    credentials_status,
     redact,
 )
 
@@ -250,10 +249,20 @@ def settings_path_from_command(command: str) -> Path | None:
     return None
 
 
-def render_runtime_settings(server_path, target: Path, credentials) -> list[str]:
+def render_runtime_settings(
+    server_path,
+    target: Path,
+    credentials,
+    credentials_problem: str | None = None,
+) -> list[str]:
     """Write the settings Factorio reads: the editable server-settings.json plus
     the admin's credentials (only if the target is outside the server
-    directory). Returns warnings for the console."""
+    directory). Returns warnings for the console.
+
+    Args:
+        credentials_problem: why there are no credentials (see
+            factorio_secrets.credentials_status), used in the warnings
+    """
     server_path = Path(server_path).resolve()
     warnings = []
     settings = _read_json(server_path / CONFIG_DIR / "server-settings.json", None)
@@ -281,12 +290,13 @@ def render_runtime_settings(server_path, target: Path, credentials) -> list[str]
             "the server-settings path in the start command is inside the "
             "server directory, where the token must not be written"
             if inside and credentials is not None
-            else "no factorio.com credentials file is configured"
+            else credentials_problem or "no factorio.com credentials are available"
         )
         warnings.append(
-            f"Public listing is off because {reason}. The server still accepts "
+            f"Public listing is off: {reason}. The server still accepts "
             f"direct connections."
         )
+
     if inside:
         _write_json(target, settings)
     else:
@@ -331,13 +341,20 @@ class FactorioRuntime:
         logger.info("Factorio %s: %s", self.server_id, message)
         self.notify(message)
 
+    def _warn(self, message: str):
+        """Something the admin must act on: WARNING in the log and the terminal."""
+        message = redact(message)
+        logger.warning("Factorio %s: %s", self.server_id, message)
+        self.notify(f"WARNING: {message}")
+
     # ---------------------------------------------------------------- helpers
+    def credentials_status(self):
+        """(credentials, None, False) or (None, why there are none, whether a
+        file exists but was rejected)."""
+        return credentials_status(self.credentials_file)
+
     def credentials(self):
-        try:
-            return load_credentials(self.credentials_file)
-        except CredentialsError as why:
-            self._say(f"Credentials file not used: {why}")
-            return None
+        return self.credentials_status()[0]
 
     def game_version(self) -> str:
         version = FactorioInstaller.installed_version(self.server_path)
@@ -356,13 +373,15 @@ class FactorioRuntime:
         config = self.config()
         version = self.game_version()
         specs = mod_specs(config)
+        credentials, problem, _ = self.credentials_status()
         report = self.mod_manager.sync(
             self.server_path / MODS_DIR,
             specs,
             version,
-            self.credentials(),
+            credentials,
             update=update,
             expansion_enabled=config["expansion_enabled"],
+            credentials_problem=problem,
         )
         for item in report.downloaded:
             self._say(f"Mod installed: {item}")
@@ -473,7 +492,7 @@ class FactorioRuntime:
             problems = self.check_mods()
             if problems:
                 for problem in problems:
-                    self._say(f"Cannot start: {problem}")
+                    self._warn(f"Cannot start: {problem}")
                 return False
             if not self.saves():
                 self.create_map()
@@ -486,14 +505,20 @@ class FactorioRuntime:
             else:
                 if not target.is_absolute():
                     target = self.server_path / target
-                for warning in render_runtime_settings(
-                    self.server_path, target, self.credentials()
-                ):
-                    self._say(warning)
+                credentials, problem, rejected = self.credentials_status()
+                warnings = render_runtime_settings(
+                    self.server_path, target, credentials, problem
+                )
+                if rejected and not any(problem in w for w in warnings):
+                    # The listing is off anyway, but a rejected file still
+                    # matters (mod downloads), so it is never silent.
+                    warnings.append(f"Credentials not used: {problem}.")
+                for warning in warnings:
+                    self._warn(warning)
             self._say(f"Starting Factorio {version}.")
             return True
         except FactorioError as why:
-            self._say(f"Cannot start: {why}")
+            self._warn(f"Cannot start: {why}")
             return False
 
     # ------------------------------------------------------------------ reset
@@ -530,5 +555,7 @@ class FactorioRuntime:
             )
         self.create_map()
         if was_running:
+            self._say("Map reset done; starting the server.")
             start()
-        self._say("Map reset done.")
+        else:
+            self._say("Map reset done; the server was stopped and stays stopped.")

@@ -207,3 +207,25 @@ def test_broken_upload_blocks_start_with_reason(server, tmp_path):
     assert rt.prepare_start(command(tmp_path)) is False
     assert popen.calls == []
     assert any("not a readable zip" in m for m in messages)
+
+
+def test_reset_done_is_said_before_the_restart(server, tmp_path):
+    """jim's finding: the message must not land inside the new process's output."""
+    timeline = []
+    rt = runtime(server, tmp_path, messages=timeline)
+    rt.prepare_start(command(tmp_path))
+    srv = FakeServer(running=True)
+    srv.start = lambda: timeline.append("<start>")
+
+    rt.map_reset(srv.is_running, srv.stop, srv.start)
+
+    assert timeline[-2:] == ["Map reset done; starting the server.", "<start>"]
+
+
+def test_reset_of_stopped_server_says_it_stays_stopped(server, tmp_path):
+    messages = []
+    rt = runtime(server, tmp_path, messages=messages)
+    rt.prepare_start(command(tmp_path))
+    srv = FakeServer(running=False)
+    rt.map_reset(srv.is_running, srv.stop, srv.start)
+    assert messages[-1] == "Map reset done; the server was stopped and stays stopped."
