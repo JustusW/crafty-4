@@ -1,4 +1,5 @@
 import os
+import html
 import uuid
 import time
 import pathlib
@@ -18,7 +19,13 @@ from app.classes.installers.hytale import (
     HytaleInstaller,
     InstallerResult,
 )
-from app.classes.models.server_permissions import PermissionsServers
+from app.classes.installers.factorio import FactorioInstaller
+from app.classes.models.server_permissions import (
+    EnumPermissionsServer,
+    PermissionsServers,
+)
+from app.classes.servers.factorio import FactorioRuntime
+from app.classes.servers.factorio_secrets import credentials_path, redact
 from app.classes.models.users import HelperUsers
 
 logger = logging.getLogger(__name__)
@@ -284,6 +291,60 @@ class ImportHelpers:
             result = InstallerResult.FAILED
         ServersController.finish_import(server_id)
         return result
+
+    def download_install_threaded_factorio(self, path, new_id, version_spec):
+        download_thread = threading.Thread(
+            target=self._download_install_factorio,
+            daemon=True,
+            args=(path, new_id, version_spec),
+            name=f"{new_id}_download",
+        )
+        download_thread.start()
+
+    def _download_install_factorio(self, server_path, new_id, version_spec):
+        """Installs the Factorio headless server, then fetches missing mods.
+
+        Runs on a daemon thread; the import status is always cleared and any
+        failure is shown to the server's users.
+        """
+        messages = []
+
+        def notify(message):
+            message = redact(message)
+            messages.append(message)
+            logger.info("Factorio install %s: %s", new_id, message)
+            if len(WebSocketManager().clients) > 0:
+                WebSocketManager().broadcast_page_params(
+                    "/panel/server_detail",
+                    {"id": str(new_id)},
+                    "vterm_new_line",
+                    {"line": f"[Crafty] {html.escape(message)}<br />"},
+                    required_permission=EnumPermissionsServer.TERMINAL,
+                )
+
+        error = None
+        try:
+            FactorioInstaller(notify=notify).install(server_path, version_spec)
+            runtime = FactorioRuntime(
+                server_path,
+                new_id,
+                self.helper.config_dir,
+                credentials_path(self.helper),
+                notify=notify,
+            )
+            if runtime.config()["mods"]:
+                runtime.update_mods(update=False)
+        except Exception as why:  # pylint: disable=broad-except
+            logger.exception("Failed to install Factorio server %s", new_id)
+            error = redact(f"Factorio install failed: {why}")
+        ServersController.finish_import(new_id)
+        if error is None:
+            WebSocketManager().broadcast_to_server_users(
+                new_id, "send_start_reload", {}
+            )
+            return
+        for user_id in PermissionsServers.get_server_user_list(new_id):
+            WebSocketManager().broadcast_user(user_id, "send_error", {"error": error})
 
     def download_threaded_exe(self, jar, server, version, path, server_id):
         update_thread = threading.Thread(

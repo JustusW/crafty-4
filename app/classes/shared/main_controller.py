@@ -38,6 +38,7 @@ from app.classes.helpers.brand_helpers import resolve_brand_paths
 from app.classes.helpers.helpers import Helpers, TERMINAL_ANSI_ARGS
 from app.classes.helpers.file_helpers import FileHelpers
 from app.classes.shared.import_helper import ImportHelpers
+from app.classes.servers import factorio
 from app.classes.big_bucket.bigbucket import BigBucket
 from app.classes.shared.websocket_manager import WebSocketManager
 
@@ -455,6 +456,10 @@ class Controller:
             monitoring_port = data["hytale_monitoring_data"]["port"] + 3
             monitoring_host = data["hytale_monitoring_data"]["host"]
             monitoring_type = "hytale"
+        elif data["monitoring_type"] == "factorio":
+            monitoring_port = data["factorio_monitoring_data"]["port"]
+            monitoring_host = data["factorio_monitoring_data"]["host"]
+            monitoring_type = "factorio"
         elif data["monitoring_type"] == "steam_cmd":
             monitoring_port = data["steam_cmd_monitoring_data"]["port"]
             monitoring_host = data["steam_cmd_monitoring_data"]["host"]
@@ -595,6 +600,32 @@ class Controller:
                 server_command = steam_server.unix_startup_command.replace(
                     "SERVER_PORT", monitoring_port
                 )
+        elif data["create_type"] == "factorio":
+            server_file = factorio.FACTORIO_EXECUTABLE
+            factorio.write_initial_files(
+                new_server_path,
+                name=create_data.get("server_name") or data["name"],
+                description=create_data.get("description", ""),
+                max_players=create_data.get("max_players", 0),
+                public=create_data.get("public", True),
+                game_password=create_data.get("game_password", ""),
+                factorio_version=create_data.get("factorio_version", "stable"),
+                mods=create_data.get("mods", []),
+                expansion_enabled=create_data.get("expansion_enabled", True),
+                new_seed=create_data.get("new_seed", True),
+            )
+            server_command = create_data.get(
+                "command",
+                factorio.build_launch_command(
+                    factorio.runtime_settings_path(
+                        self.helper.config_dir, server_fs_uuid
+                    ),
+                    monitoring_port,
+                    create_data.get("bind", ""),
+                ),
+            )
+            if not data.get("stop_command"):
+                data["stop_command"] = factorio.STOP_COMMAND
         elif data["create_type"] == "custom":
             # This is not implemented yet. Raise a key error
             raise KeyError
@@ -610,6 +641,7 @@ class Controller:
         default_log_locations = {
             "minecraft_java": "./logs/latest.log",
             "hytale": "./logs/*_server.log",
+            "factorio": factorio.LOG_FILE,
         }
         log_location = data.get("log_location", "")
         if log_location == "":
@@ -721,6 +753,13 @@ class Controller:
                     data["create_type"],
                     full_exe_path,
                 )
+        elif data["create_type"] == "factorio":
+            ServersController.set_import(new_server_id)
+            self.import_helper.download_install_threaded_factorio(
+                new_server_path,
+                new_server_id,
+                create_data.get("factorio_version", "stable"),
+            )
         elif data["create_type"] == "steam_cmd":
             server_exe = "steamcmd.exe"
             if root_create_data["create_type"] == "download_exe":

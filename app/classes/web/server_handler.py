@@ -200,6 +200,16 @@ class ServerHandler(BaseHandler):
                 page_data["servers"] = []
             template = "server/steam_wizard.html"
 
+        if page == "factorio_step1":
+            if not superuser and not self.controller.crafty_perms.can_create_server(
+                exec_user["user_id"]
+            ):
+                self.redirect(SERVER_CREATOR_ERROR)
+                return
+            # factorio.com is the only source; no Big Bucket data needed.
+            page_data["server_api"] = True
+            template = "server/factorio_wizard.html"
+
         if page == "hytale_step1":
             if not superuser and not self.controller.crafty_perms.can_create_server(
                 exec_user["user_id"]

@@ -1,0 +1,255 @@
+{% extends ../base.html %}
+
+{% block title %}Crafty Controller - {{ translate('serverWizard', 'newServer', data['lang']) }}{% end %}
+<meta http-equiv="Pragma" content="no-cache">
+{% block content %}
+<div class="content-wrapper" id="creation-wrapper"
+  data-downloading="{{translate('serverWizard', 'downloading', data['lang'])}}"
+  data-bePatient="{{translate('serverWizard', 'bePatient', data['lang'])}}">
+  <ul class="nav nav-pills tab-simple-styled " role="tablist">
+    <li class="nav-item term-nav-item">
+      <a class="nav-link" href="/server/step1" role="tab" aria-selected="false">
+        <i class="ph-fill ph-file-text"></i>Minecraft-Java</a>
+    </li>
+    <li class="nav-item term-nav-item">
+      <a class="nav-link" href="/server/bedrock_step1" role="tab" aria-selected="false">
+        <i class="ph-fill ph-file-text"></i>Minecraft-Bedrock</a>
+    </li>
+    <li class="nav-item term-nav-item">
+      <a class="nav-link" href="/server/hytale_step1" role="tab" aria-selected="false">
+        <i class="ph-fill ph-file-text"></i>Hytale</a>
+    </li>
+    <li class="nav-item term-nav-item">
+      <a class="nav-link active" href="/server/factorio_step1" role="tab" aria-selected="true">
+        <i class="ph-fill ph-file-text"></i>Factorio</a>
+    </li>
+    {% if data.get("experimental") %}
+    <li class="nav-item term-nav-item">
+      <a class="nav-link" href="/server/steam_cmd_step1" role="tab" aria-selected="false">
+        <i class="ph-fill ph-file-text"></i>Steam-CMD&nbsp;<span id="steam-badge"
+          title="{{translate('serverWizard', 'experimentalFeature', data['lang'])}}" class="text-primary"><i
+            class="ph ph-flask"></i></span></a>
+    </li>
+    {% end %}
+  </ul>
+  <div class="row">
+    <div class="col-lg-8 grid-margin stretch-card">
+      <div class="card">
+        <div class="card-body">
+          <h4>{{ translate('serverWizard', 'newServer', data['lang']) }} - Factorio</h4>
+          <p class="text-muted">{{ translate('factorioWizard', 'intro', data['lang']) }}</p>
+
+          <form method="post" id="factorio_create" name="create_server" class="server-wizard">
+            {% if data["online"] %}
+            <fieldset>
+            {% else %}
+            <fieldset disabled="disabled">
+            {% end %}
+              <div class="form-group">
+                <label for="server_name">{{ translate('serverWizard', 'serverName', data['lang']) }}</label>
+                <input type="text" class="form-control" id="server_name" name="name"
+                  placeholder="{{ translate('serverWizard', 'myNewServer', data['lang']) }}" required>
+              </div>
+
+              <div class="row">
+                <div class="col-sm-6">
+                  <div class="form-group">
+                    <label for="factorio_version">{{ translate('factorioWizard', 'version', data['lang']) }}
+                      <small class="text-muted"> - {{ translate('factorioWizard', 'versionHelp', data['lang']) }}</small></label>
+                    <input type="text" class="form-control" id="factorio_version" name="factorio_version"
+                      value="stable" pattern="^(stable|latest|experimental|\d+\.\d+(\.\d+)?)$" required>
+                  </div>
+                </div>
+                <div class="col-sm-6">
+                  <div class="form-group">
+                    <label for="port">{{ translate('factorioWizard', 'port', data['lang']) }}</label>
+                    <input type="number" class="form-control" id="port" name="port" value="34197" step="1" min="1"
+                      max="65535" required>
+                  </div>
+                </div>
+              </div>
+
+              <h4 class="card-title mt-3">{{ translate('factorioWizard', 'listing', data['lang']) }}</h4>
+              <div class="form-group">
+                <label for="server_browser_name">{{ translate('factorioWizard', 'browserName', data['lang']) }}
+                  <small class="text-muted"> - {{ translate('factorioWizard', 'browserNameHelp', data['lang']) }}</small></label>
+                <input type="text" class="form-control" id="server_browser_name" name="server_browser_name" maxlength="100">
+              </div>
+              <div class="form-group">
+                <label for="description">{{ translate('factorioWizard', 'description', data['lang']) }}</label>
+                <textarea class="form-control" id="description" name="description" rows="2" maxlength="2000"></textarea>
+              </div>
+              <div class="row">
+                <div class="col-sm-4">
+                  <div class="form-group">
+                    <label for="max_players">{{ translate('factorioWizard', 'maxPlayers', data['lang']) }}</label>
+                    <input type="number" class="form-control" id="max_players" name="max_players" value="0" min="0">
+                  </div>
+                </div>
+                <div class="col-sm-4">
+                  <div class="form-group">
+                    <label for="game_password">{{ translate('factorioWizard', 'password', data['lang']) }}</label>
+                    <input type="text" class="form-control" id="game_password" name="game_password" value=""
+                      autocomplete="off">
+                  </div>
+                </div>
+                <div class="col-sm-4">
+                  <div class="form-check mt-4">
+                    <label class="form-check-label" for="public">
+                      <input type="checkbox" class="form-check-input" id="public" name="public" checked>
+                      {{ translate('factorioWizard', 'public', data['lang']) }}
+                    </label>
+                  </div>
+                </div>
+              </div>
+              <small class="text-muted d-block mb-2"><i class="ph-fill ph-key"></i>&nbsp;{{ translate('factorioWizard', 'credentialsHelp', data['lang']) }}</small>
+
+              <h4 class="card-title mt-3">{{ translate('factorioWizard', 'mods', data['lang']) }}</h4>
+              <div class="form-group">
+                <label for="mods">{{ translate('factorioWizard', 'modsHelp', data['lang']) }}</label>
+                <textarea class="form-control" id="mods" name="mods" rows="3"
+                  placeholder="Hive_Mind_Reworked&#10;some-other-mod==1.2.3"></textarea>
+              </div>
+              <div class="form-check">
+                <label class="form-check-label" for="expansion_enabled">
+                  <input type="checkbox" class="form-check-input" id="expansion_enabled" name="expansion_enabled" checked>
+                  {{ translate('factorioWizard', 'expansion', data['lang']) }}
+                </label>
+              </div>
+
+              <h4 class="card-title mt-3">{{ translate('factorioWizard', 'reset', data['lang']) }}</h4>
+              <div class="form-check">
+                <label class="form-check-label" for="reset_enabled">
+                  <input type="checkbox" class="form-check-input" id="reset_enabled" name="reset_enabled" checked>
+                  {{ translate('factorioWizard', 'resetEnabled', data['lang']) }}
+                </label>
+              </div>
+              <div class="row">
+                <div class="col-sm-6">
+                  <div class="form-group">
+                    <label for="reset_day">{{ translate('factorioWizard', 'resetDay', data['lang']) }}</label>
+                    <select class="form-control form-control-lg select-css" id="reset_day" name="reset_day">
+                      <option value="1" selected>Monday</option>
+                      <option value="2">Tuesday</option>
+                      <option value="3">Wednesday</option>
+                      <option value="4">Thursday</option>
+                      <option value="5">Friday</option>
+                      <option value="6">Saturday</option>
+                      <option value="0">Sunday</option>
+                    </select>
+                  </div>
+                </div>
+                <div class="col-sm-6">
+                  <div class="form-group">
+                    <label for="reset_time">{{ translate('factorioWizard', 'resetTime', data['lang']) }}</label>
+                    <input type="time" class="form-control" id="reset_time" name="reset_time" value="06:00" required>
+                  </div>
+                </div>
+              </div>
+              <div class="form-check">
+                <label class="form-check-label" for="new_seed">
+                  <input type="checkbox" class="form-check-input" id="new_seed" name="new_seed" checked>
+                  {{ translate('factorioWizard', 'newSeed', data['lang']) }}
+                </label>
+              </div>
+              <small class="text-muted d-block mb-3">{{ translate('factorioWizard', 'resetHelp', data['lang']) }}</small>
+
+              <div class="form-group">
+                <p class="mb-0 p-0" aria-expanded="true">{{ translate('serverWizard', 'addRole', data['lang']) }}
+                  <small class="text-none"> - {{ translate('serverWizard', 'autoCreate', data['lang']) }}</small>
+                </p>
+                <select class="form-control form-control-lg select-css roles_select" name="server_roles" multiple>
+                  {% for r in data['roles'] %}
+                  <option value="{{ r['role_id'] }}">{{ r['role_name'].capitalize() }}</option>
+                  {% end %}
+                </select>
+              </div>
+              <button type="submit" class="btn btn-primary mr-2">{{ translate('serverWizard', 'buildServer', data['lang']) }}</button>
+              <button type="reset" class="btn btn-danger mr-2">{{ translate('serverWizard', 'resetForm', data['lang']) }}</button>
+            </fieldset>
+            {% if not data["online"] %}
+            <div class="api-alert">
+              <p><i class="ph-fill ph-warning"></i>&nbsp;{{ translate('error', 'noInternet', data['lang']) }}</p>
+            </div>
+            {% end %}
+          </form>
+        </div>
+      </div>
+    </div>
+    <div class="col-lg-4 grid-margin stretch-card">
+      <div class="card">
+        <div class="card-body">
+          <h4>{{ translate('factorioWizard', 'afterTitle', data['lang']) }}</h4>
+          <ul class="pl-3">
+            <li>{{ translate('factorioWizard', 'after1', data['lang']) }}</li>
+            <li>{{ translate('factorioWizard', 'after2', data['lang']) }}</li>
+            <li>{{ translate('factorioWizard', 'after3', data['lang']) }}</li>
+            <li>{{ translate('factorioWizard', 'after4', data['lang']) }}</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+<link rel="stylesheet" href="/static/assets/css/partial/crafty-wizard.css">
+{% end %}
+
+{% block js%}
+<script>
+  function wait_msg() {
+    bootbox.alert({
+      title: `${$("#creation-wrapper").attr("data-downloading")}`,
+      message: `<i class="ph-fill ph-cloud-arrow-down"></i> ${$("#creation-wrapper").attr("data-bePatient")}`,
+      className: "waitMsg",
+    });
+  }
+
+  function parseMods(text) {
+    return text.split(/[\n,]+/).map(s => s.trim()).filter(s => s.length > 0);
+  }
+
+  $(document).ready(function () {
+    $("#factorio_create").on("submit", async function (e) {
+      e.preventDefault();
+      const form = Object.fromEntries(new FormData(this).entries());
+      const [hour, minute] = (form.reset_time || "06:00").split(":").map(Number);
+      const send_data = {
+        "name": form.name,
+        "roles": ($(".roles_select").val() || []).map(Number),
+        "monitoring_type": "factorio",
+        "factorio_monitoring_data": {"host": "127.0.0.1", "port": Number(form.port)},
+        "create_type": "factorio",
+        "factorio_create_data": {
+          "create_type": "download_exe",
+          "download_exe_create_data": {
+            "factorio_version": form.factorio_version.trim(),
+            "server_name": (form.server_browser_name || form.name).trim(),
+            "description": form.description || "",
+            "max_players": Number(form.max_players || 0),
+            "public": $("#public").prop("checked"),
+            "game_password": form.game_password || "",
+            "mods": parseMods(form.mods || ""),
+            "expansion_enabled": $("#expansion_enabled").prop("checked"),
+            "new_seed": $("#new_seed").prop("checked"),
+            "reset_enabled": $("#reset_enabled").prop("checked"),
+            "reset_cron": `${minute} ${hour} * * ${form.reset_day}`,
+          }
+        }
+      };
+      wait_msg();
+      const res = await fetch(`/api/v2/servers/`, {
+        method: 'POST',
+        headers: {'X-XSRFToken': getCookie("_xsrf")},
+        body: JSON.stringify(send_data),
+      });
+      const responseData = await res.json();
+      if (responseData.status === "ok") {
+        globalThis.location.href = `/panel/server_detail?id=${responseData.data.new_server_id}&subpage=term`;
+      } else {
+        $('.bootbox-close-button').click();
+        bootbox.alert({title: responseData.error, message: responseData.error_data});
+      }
+    });
+  });
+</script>
+{% end %}

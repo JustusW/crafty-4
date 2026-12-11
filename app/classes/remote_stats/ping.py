@@ -25,6 +25,8 @@ AUTO_PING_MODES = {
     "minecraft-bedrock": "bedrock",
     "raknet": "raknet",
     "hytale": "nitrado",
+    # Factorio has no status query Crafty could use; do not probe its UDP port.
+    "factorio": "none",
 }
 
 
@@ -244,5 +246,7 @@ def ping_server(mode, ip, port):
             return ping_bedrock(ip, port)
         case "nitrado":
             return NitradoPing.ping(ip, port)
+        case "none":
+            return False
         case _:
             raise ValueError(f"Unknown ping mode: {mode}")

@@ -5,6 +5,7 @@ from pathlib import Path
 
 import requests
 
+from app.classes.installers.factorio import FactorioInstallError
 from app.classes.installers.hytale import InstallerResult
 from app.classes.steamcmd.steamcmd import SteamCMD
 
@@ -29,6 +30,32 @@ class UpdateManager:
             InstallerResult: SUCCESS, or the reason the update failed.
         """
         return self.import_helper.run_hytale_install(server_path, server_id)
+
+    def update_factorio(self, server_path: Path, runtime) -> bool:
+        """Installs the pinned Factorio version (crafty-factorio.json) over the
+        current build. Saves, mods and configs are not touched.
+
+        Args:
+            server_path (Path): filesystem location of the server data
+            runtime (FactorioRuntime): the server's Factorio runtime
+
+        Returns:
+            bool: whether the pinned version is installed now
+        """
+        try:
+            version = runtime.installer.install(
+                server_path, runtime.config()["factorio_version"]
+            )
+        except (FactorioInstallError, OSError, ValueError, KeyError) as why:
+            logger.error("Factorio update failed: %s", why)
+            runtime.notify(f"Factorio update failed: {why}")
+            return False
+        except Exception as why:  # requests errors and the like
+            logger.exception("Factorio update failed")
+            runtime.notify(f"Factorio update failed: {type(why).__name__}")
+            return False
+        runtime.notify(f"Factorio {version} is installed.")
+        return True
 
     def update_mc_java(self, current_executable: Path, update_url: str) -> bool:
         jar_dir = Path(current_executable).parent

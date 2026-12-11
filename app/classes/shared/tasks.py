@@ -198,6 +198,19 @@ class TasksManager:
                         )
                 case "update_executable":
                     svr.server_upgrade()
+                case "map_reset_server":
+                    threading.Thread(
+                        target=svr.factorio_map_reset,
+                        args=(user_id,),
+                        daemon=True,
+                        name=f"{svr.server_id}_factorio_reset",
+                    ).start()
+                case "update_mods_server":
+                    threading.Thread(
+                        target=svr.factorio_update_mods,
+                        daemon=True,
+                        name=f"{svr.server_id}_factorio_mods",
+                    ).start()
                 case _:
                     try:
                         svr.send_command(command)

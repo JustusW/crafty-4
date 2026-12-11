@@ -1,7 +1,9 @@
 import logging
 
+from croniter import croniter
 from jsonschema import ValidationError, validate
 import orjson
+from app.classes.servers import factorio
 from app.classes.models.crafty_permissions import EnumPermissionsCrafty
 from app.classes.web.base_api_handler import BaseApiHandler
 
@@ -16,6 +18,7 @@ ARCHIVE_PATH_DESCRIPTION = "Path to internal zip folder"
 ARCHIVE_PATH_EXAMPLE = "server_files/my_server/"
 MIN_MEM = "Minimum JVM memory (in GiBs)"
 MAX_MEM = "Maximum JVM memory (in GiBs)"
+FACTORIO_VERSION_PATTERN = r"^(stable|latest|experimental|\d+\.\d+(\.\d+)?)$"
 
 new_server_schema = {
     "definitions": {},
@@ -93,6 +96,7 @@ new_server_schema = {
                 "minecraft_java",
                 "minecraft_bedrock",
                 "hytale",
+                "factorio",
                 "steam_cmd",
                 "none",
             ],
@@ -175,6 +179,32 @@ new_server_schema = {
                 },
             },
         },
+        "factorio_monitoring_data": {
+            "title": "Factorio monitoring data",
+            "type": "object",
+            "required": ["host", "port"],
+            "properties": {
+                "host": {
+                    "title": "Host",
+                    "type": "string",
+                    "default": "127.0.0.1",
+                    "examples": ["127.0.0.1"],
+                    "minLength": 1,
+                    "error": "typeString",
+                    "fill": True,
+                },
+                "port": {
+                    "title": "Game port (UDP)",
+                    "type": "integer",
+                    "examples": [34197],
+                    "default": 34197,
+                    "minimum": 1,
+                    "maximum": 65535,
+                    "error": "typeIntMinVal0",
+                    "fill": True,
+                },
+            },
+        },
         "create_type": {
             # This is only used for creation, this is not saved in the db
             "title": "Server creation type",
@@ -184,6 +214,7 @@ new_server_schema = {
                 "minecraft_java",
                 "minecraft_bedrock",
                 "hytale",
+                "factorio",
                 "steam_cmd",
                 "custom",
             ],
@@ -487,6 +518,107 @@ new_server_schema = {
                     ],
                 },
             ],
+        },
+        "factorio_create_data": {
+            "title": "Factorio creation data",
+            "type": "object",
+            "required": ["create_type"],
+            "properties": {
+                "create_type": {
+                    "title": "Creation type",
+                    "type": "string",
+                    "default": "download_exe",
+                    "enum": ["download_exe"],
+                    "error": "enumErr",
+                    "fill": True,
+                },
+                "download_exe_create_data": {
+                    "title": "Factorio headless download data",
+                    "type": "object",
+                    "error": "enumErr",
+                    "fill": True,
+                    "properties": {
+                        "factorio_version": {
+                            "title": "Factorio version pin",
+                            "description": "stable, experimental, a series "
+                            "(2.0 = newest 2.0.x) or an exact version (2.0.77)",
+                            "type": "string",
+                            "default": "stable",
+                            "pattern": FACTORIO_VERSION_PATTERN,
+                            "error": "typeString",
+                            "fill": True,
+                        },
+                        "server_name": {
+                            "title": "Name in the server browser",
+                            "type": "string",
+                            "maxLength": 100,
+                            "error": "typeString",
+                            "fill": True,
+                        },
+                        "description": {
+                            "title": "Server description",
+                            "type": "string",
+                            "maxLength": 2000,
+                            "error": "typeString",
+                            "fill": True,
+                        },
+                        "max_players": {
+                            "title": "Maximum players (0 = unlimited)",
+                            "type": "integer",
+                            "minimum": 0,
+                            "error": "typeIntMinVal0",
+                            "fill": True,
+                        },
+                        "public": {
+                            "title": "List in the public server browser",
+                            "type": "boolean",
+                            "error": "typeBool",
+                            "fill": True,
+                        },
+                        "game_password": {
+                            "title": "Game password (empty = none)",
+                            "type": "string",
+                            "error": "typeString",
+                            "fill": True,
+                        },
+                        "mods": {
+                            "title": "Mods (name or name==version)",
+                            "type": "array",
+                            "items": {
+                                "type": "string",
+                                "pattern": r"^[A-Za-z0-9_\- ]+(==\d+\.\d+\.\d+)?$",
+                            },
+                            "error": "typeList",
+                            "fill": True,
+                        },
+                        "expansion_enabled": {
+                            "title": "Enable Space Age / Quality / Elevated rails",
+                            "type": "boolean",
+                            "error": "typeBool",
+                            "fill": True,
+                        },
+                        "new_seed": {
+                            "title": "New random seed on every map reset",
+                            "type": "boolean",
+                            "error": "typeBool",
+                            "fill": True,
+                        },
+                        "reset_enabled": {
+                            "title": "Create the weekly map reset schedule",
+                            "type": "boolean",
+                            "error": "typeBool",
+                            "fill": True,
+                        },
+                        "reset_cron": {
+                            "title": "Map reset schedule (cron)",
+                            "type": "string",
+                            "default": "0 6 * * 1",
+                            "error": "typeString",
+                            "fill": True,
+                        },
+                    },
+                },
+            },
         },
         "hytale_create_data": {
             "title": "Hytale creation data",
@@ -856,6 +988,10 @@ new_server_schema = {
                     "then": {"required": ["hytale_create_data"]},
                 },
                 {
+                    "if": {"properties": {"create_type": {"const": "factorio"}}},
+                    "then": {"required": ["factorio_create_data"]},
+                },
+                {
                     "if": {"properties": {"create_type": {"const": "custom"}}},
                     "then": {"required": ["custom_create_data"]},
                 },
@@ -879,6 +1015,10 @@ new_server_schema = {
                     "if": {"properties": {"monitoring_type": {"const": "hytale"}}},
                     "then": {"required": ["hytale_monitoring_data"]},
                 },
+                {
+                    "if": {"properties": {"monitoring_type": {"const": "factorio"}}},
+                    "then": {"required": ["factorio_monitoring_data"]},
+                },
                 # end require monitoring data
             ],
         },
@@ -889,6 +1029,7 @@ new_server_schema = {
                 {"required": ["minecraft_bedrock_create_data"]},
                 {"required": ["steam_cmd_create_data"]},
                 {"required": ["hytale_create_data"]},
+                {"required": ["factorio_create_data"]},
                 {"required": ["custom_create_data"]},
             ],
         },
@@ -899,6 +1040,7 @@ new_server_schema = {
                 {"required": ["minecraft_bedrock_monitoring_data"]},
                 {"required": ["steam_cmd_monitoring_data"]},
                 {"required": ["hytale_monitoring_data"]},
+                {"required": ["factorio_monitoring_data"]},
                 {"properties": {"monitoring_type": {"const": "none"}}},
             ],
         },
@@ -968,7 +1110,24 @@ class ApiServersIndexHandler(BaseApiHandler):
                 },
             )
         # Check to make sure port is allowable
-        if data["monitoring_type"] == "minecraft_java":
+        if data["monitoring_type"] == "factorio":
+            port = data["factorio_monitoring_data"]["port"]
+            reset_cron = (
+                data.get("factorio_create_data", {})
+                .get("download_exe_create_data", {})
+                .get("reset_cron", factorio.DEFAULT_RESET_CRON)
+            )
+            if not croniter.is_valid(reset_cron):
+                return self.finish_json(
+                    400,
+                    {
+                        "status": "error",
+                        "error": "INVALID_JSON_SCHEMA",
+                        "error_data": f"reset_cron: '{reset_cron}' is not a valid "
+                        "cron expression",
+                    },
+                )
+        elif data["monitoring_type"] == "minecraft_java":
             try:
                 port = data["minecraft_java_monitoring_data"]["port"]
             except:
@@ -1004,6 +1163,9 @@ class ApiServersIndexHandler(BaseApiHandler):
 
         self.controller.servers.stats.record_stats()
 
+        if data["create_type"] == "factorio":
+            self._schedule_factorio_reset(data, new_server_id)
+
         self.controller.management.add_to_audit_log(
             user["user_id"],
             (
@@ -1024,4 +1186,28 @@ class ApiServersIndexHandler(BaseApiHandler):
                     "new_server_uuid": new_server_id,
                 },
             },
+        )
+
+    def _schedule_factorio_reset(self, data: dict, server_id: str):
+        """Create the weekly map reset as an ordinary Crafty schedule, so the
+        admin sees, edits, disables or runs it from the Schedules tab."""
+        create_data = data["factorio_create_data"].get("download_exe_create_data", {})
+        self.tasks_manager.schedule_job(
+            {
+                "server_id": server_id,
+                "action": "map_reset",
+                "interval": 1,
+                "interval_type": "",
+                "start_time": "",
+                "command": "map_reset_server",
+                "name": "Weekly map reset",
+                "enabled": bool(create_data.get("reset_enabled", True)),
+                "one_time": False,
+                "cron_string": create_data.get(
+                    "reset_cron", factorio.DEFAULT_RESET_CRON
+                ),
+                "parent": None,
+                "delay": 0,
+                "action_id": None,
+            }
         )

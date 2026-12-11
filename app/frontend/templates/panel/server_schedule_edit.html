@@ -76,6 +76,12 @@
                         }}</option>
                       <option id="command" value="command">{{ translate('serverScheduleConfig', 'custom' , data['lang'])
                         }}</option>
+                      {% if data['server_stats']['server_type'] == 'factorio' %}
+                      <option id="map_reset" value="map_reset">{{ translate('serverScheduleConfig', 'map_reset' , data['lang'])
+                        }}</option>
+                      <option id="update_mods" value="update_mods">{{ translate('serverScheduleConfig', 'update_mods' , data['lang'])
+                        }}</option>
+                      {% end %}
                     </select>
                     <div id="ifBackup" class="d-none">
                       <br>

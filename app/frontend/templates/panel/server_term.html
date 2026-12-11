@@ -103,6 +103,13 @@
               <button onclick="send_command(serverId, 'stop_server');" id="stop-btn" class="btn btn-danger m-1 flex-grow-1 term-btn">{{ translate('serverTerm', 'stop', data['lang']) }}</button>
             </div>
             {% end %}
+            {% if data['server_stats']['server_type'] == 'factorio' and not data['importing'] %}
+            <div id="factorio_buttons" class="mt-2 flex-wrap d-flex justify-content-between justify-content-md-center align-items-center px-5 px-md-0">
+              <button onclick="factorio_map_reset();" id="factorio-reset-btn" class="btn btn-outline-warning m-1 flex-grow-1 term-btn"
+                data-confirm="{{ translate('serverTerm', 'factorioMapResetConfirm', data['lang']) }}">{{ translate('serverTerm', 'factorioMapReset', data['lang']) }}</button>
+              <button onclick="send_command(serverId, 'update_mods_server');" id="factorio-mods-btn" class="btn btn-outline-info m-1 flex-grow-1 term-btn">{{ translate('serverTerm', 'factorioUpdateMods', data['lang']) }}</button>
+            </div>
+            {% end %}
             {% end %}
           </div>
         </div>
@@ -129,6 +136,14 @@
 <script src="/static/assets/js/shared/term-links.js"></script>
 <script>
   const serverId = new URLSearchParams(document.location.search).get('id')
+
+  function factorio_map_reset() {
+    bootbox.confirm($("#factorio-reset-btn").attr("data-confirm"), function (result) {
+      if (result) {
+        send_command(serverId, 'map_reset_server');
+      }
+    });
+  }
 
   async function send_command(serverId, command) {
     if (command == 'start_server') {

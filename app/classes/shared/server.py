@@ -27,6 +27,9 @@ from tzlocal import get_localzone
 from app.classes.helpers.file_helpers import FileHelpers
 from app.classes.helpers.helpers import Helpers
 from app.classes.installers.hytale import FAILURE_TRANSLATION_KEYS, InstallerResult
+from app.classes.installers.factorio import FactorioInstallError
+from app.classes.servers.factorio import FactorioError, FactorioRuntime
+from app.classes.servers.factorio_secrets import credentials_path, redact
 from app.classes.models.management import HelpersManagement, HelpersWebhooks
 from app.classes.models.server_permissions import (
     EnumPermissionsServer,
@@ -312,6 +315,8 @@ class ServerInstance:
         self.dir_scheduler.start()
         self.start_dir_calc_task()
         self.is_backingup = False
+        # Held while a Factorio map reset or mod update runs.
+        self.factorio_lock = threading.Lock()
         # Reset crash and update at initialization
         self.stats_helper.server_crash_reset()
         self.stats_helper.set_update(False)
@@ -782,6 +787,8 @@ class ServerInstance:
             f"Start command detected. Reloading settings from DB for server {self.name}"
         )
         self.setup_server_run_command()
+        if self.settings["type"] == "factorio" and not self.factorio_prepare_start():
+            return False
         # fail safe in case we try to start something already running
 
         logger.info(f"Launching Server {self.name} with command {self.server_command}")
@@ -822,7 +829,7 @@ class ServerInstance:
         )
 
         match HelperServers.get_server_type_by_id(self.server_id):
-            case "minecraft-java" | "hytale":
+            case "minecraft-java" | "hytale" | "factorio":
                 self.do_generic_start(user_id, user_lang)
             case "minecraft-bedrock":
                 self.do_minecraft_bedrock_start(user_id, user_lang)
@@ -1423,6 +1430,112 @@ class ServerInstance:
     def check_update(self):
         return self.stats_helper.get_server_stats()["updating"]
 
+    # **********************************************************************************
+    #                               Factorio
+    # **********************************************************************************
+    def factorio_console(self, message: str):
+        """Show a Crafty/Factorio module message in the server's terminal."""
+        line = f"[Crafty] {redact(message)}"
+        ServerOutBuf.lines.setdefault(str(self.server_id), []).append(line)
+        if len(WebSocketManager().clients) > 0:
+            WebSocketManager().broadcast_page_params(
+                SERVER_DETAIL_URL,
+                {"id": str(self.server_id)},
+                "vterm_new_line",
+                {"line": html.escape(line) + "<br />"},
+                required_permission=EnumPermissionsServer.TERMINAL,
+            )
+
+    def factorio_runtime(self) -> FactorioRuntime:
+        return FactorioRuntime(
+            Helpers.get_os_understandable_path(self.settings["path"]),
+            self.server_id,
+            self.helper.config_dir,
+            credentials_path(self.helper),
+            notify=self.factorio_console,
+        )
+
+    def factorio_prepare_start(self) -> bool:
+        if self.factorio_lock.locked() and not getattr(
+            self, "_factorio_reset_starting", False
+        ):
+            self.factorio_console("A map reset or mod update is running; not starting.")
+            return False
+        try:
+            return self.factorio_runtime().prepare_start(
+                self.settings["execution_command"]
+            )
+        except Exception as why:  # never crash-loop on our own preparation
+            logger.exception("Factorio start preparation failed")
+            self.factorio_console(f"Cannot start: {type(why).__name__}: {why}")
+            return False
+
+    def _factorio_guarded(self, label: str, action):
+        if self.settings.get("type") != "factorio":
+            logger.warning("%s requested for non-Factorio server %s", label, self.name)
+            return False
+        if not self.factorio_lock.acquire(blocking=False):
+            self.factorio_console(
+                f"{label}: another map reset or mod update is running."
+            )
+            return False
+        try:
+            action()
+            return True
+        except (FactorioError, FactorioInstallError) as why:
+            self.factorio_console(f"{label} failed: {why}")
+            return False
+        except Exception as why:
+            logger.exception("%s failed for %s", label, self.name)
+            self.factorio_console(f"{label} failed: {type(why).__name__}: {why}")
+            return False
+        finally:
+            self.factorio_lock.release()
+            WebSocketManager().broadcast_to_server_users(
+                self.server_id, "send_start_reload", {}
+            )
+
+    def factorio_map_reset(self, user_id=None):
+        """Stop, archive the map, update mods (per config), new map, restart."""
+        self.reload_server_settings()
+
+        def start_again():
+            self._factorio_reset_starting = True
+            try:
+                self.start_server(user_id)
+            finally:
+                self._factorio_reset_starting = False
+
+        def stop_and_wait():
+            self.stop_threaded_server()
+
+        return self._factorio_guarded(
+            "Map reset",
+            lambda: self.factorio_runtime().map_reset(
+                self.check_running, stop_and_wait, start_again
+            ),
+        )
+
+    def factorio_update_mods(self):
+        """Fetch/update the configured mods now (applies at the next start)."""
+        self.reload_server_settings()
+
+        def update():
+            runtime = self.factorio_runtime()
+            if self.check_running():
+                self.factorio_console(
+                    "Mods are updated now; the running game picks them up "
+                    "at its next restart."
+                )
+            runtime.update_mods(update=True)
+            problems = runtime.check_mods()
+            for problem in problems:
+                self.factorio_console(f"Mod problem: {problem}")
+            if not problems:
+                self.factorio_console("Mod check passed.")
+
+        return self._factorio_guarded("Mod update", update)
+
     def _pre_update_checks(self, was_started: bool):
         server_users = PermissionsServers.get_server_user_list(self.server_id)
         # check to make sure a backup config actually exists before starting the update
@@ -1571,6 +1684,10 @@ class ServerInstance:
                 failure_key = FAILURE_TRANSLATION_KEYS.get(result)
             case "steam_cmd":
                 downloaded = self.update_manager.update_steam_cmd(self.settings["path"])
+            case "factorio":
+                downloaded = self.update_manager.update_factorio(
+                    self.settings["path"], self.factorio_runtime()
+                )
             case "minecraft-bedrock":  # Bedrock if nothing else
                 downloaded = self.update_manager.update_mc_bedrock(
                     self.settings["path"], self.server_id
