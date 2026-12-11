@@ -11,6 +11,15 @@ is compatible with Docker, Linux, Windows.
 ## Documentation
 Documentation available on [Crafty Docs](https://docs.craftycontrol.com)
 
+## Factorio module (this fork)
+This fork adds Factorio servers: a headless install with a version pin, mods
+from the mod portal or uploaded as zips, a check that each mod's
+`factorio_version` matches the server, and a weekly map reset that archives
+the old map. See [docs/factorio/README.md](docs/factorio/README.md) for setup
+(including where the factorio.com credentials file goes), and
+[docs/factorio/UPSTREAMING.md](docs/factorio/UPSTREAMING.md) for what would
+need to change before offering it upstream.
+
 ## Meta
 Project Homepage - https://craftycontrol.com
 
