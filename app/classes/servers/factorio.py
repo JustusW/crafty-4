@@ -9,7 +9,9 @@ Server directory layout (``<server>`` is Crafty's server directory)::
     <server>/config/map-settings.json      map settings (used on new maps)
     <server>/crafty-factorio.json      module settings: version pin, mods, reset
     <server>/saves/                    the current map (+ autosaves)
-    <server>/mods/                     mods and mod-list.json
+    <server>/mods/                     mods and mod-list.json (upload zips here)
+    <server>/mods-incoming/            drop folder: zips are validated, then
+                                       moved to mods/ (rejected/, replaced/)
     <server>/map-archive/<timestamp>/  every map a reset replaced (kept forever)
     <server>/factorio-current.log      Factorio's log (Crafty's log file)
 
@@ -32,9 +34,11 @@ from pathlib import Path
 
 from app.classes.installers.factorio import FACTORIO_EXECUTABLE, FactorioInstaller
 from app.classes.installers.factorio_mods import (
+    INCOMING_DIR,
     ModManager,
     ModSpec,
     check_local_mods,
+    process_incoming,
     write_mod_list,
 )
 from app.classes.servers.factorio_secrets import (
@@ -168,7 +172,7 @@ def write_initial_files(
     """Write the module config and server-settings.json for a new server.
     Existing files are kept (an import or re-run must not clobber them)."""
     server_path = Path(server_path)
-    for folder in (CONFIG_DIR, SAVES_DIR, MODS_DIR, ARCHIVE_DIR):
+    for folder in (CONFIG_DIR, SAVES_DIR, MODS_DIR, ARCHIVE_DIR, INCOMING_DIR):
         (server_path / folder).mkdir(parents=True, exist_ok=True)
     module_path = server_path / MODULE_CONFIG
     if not module_path.exists():
@@ -367,7 +371,16 @@ class FactorioRuntime:
         return report.ok
 
     def check_mods(self) -> list[str]:
-        return check_local_mods(self.server_path / MODS_DIR, self.game_version())
+        """Take in dropped zips, refresh mod-list.json, then return everything
+        that would stop Factorio from loading the enabled mods."""
+        version = self.game_version()
+        for problem in process_incoming(self.server_path, self._say):
+            self._say(problem)
+        config = self.config()
+        write_mod_list(
+            self.server_path / MODS_DIR, mod_specs(config), config["expansion_enabled"]
+        )
+        return check_local_mods(self.server_path / MODS_DIR, version)
 
     # ------------------------------------------------------------------- maps
     def saves(self) -> list[Path]:

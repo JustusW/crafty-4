@@ -1,23 +1,31 @@
-"""Factorio mod handling: portal sync, mod-list.json, compatibility check.
+"""Factorio mod handling: portal sync, zip uploads, mod-list.json, checks.
 
-* ``sync`` fetches the configured mods (by name, optionally pinned to a
-  version) from the mod portal, plus their required dependencies, picking the
-  newest release built for the installed Factorio version.
-* ``write_mod_list`` keeps ``mods/mod-list.json`` in line with the config.
-* ``check_local_mods`` reads the ``info.json`` of every enabled mod in the
-  mods directory (portal-downloaded or placed by hand) and reports mods made
-  for another Factorio version, or missing dependencies, before the server is
-  started. Factorio would otherwise refuse to load and Crafty would restart it
-  in a loop.
+Two ways to get a mod onto the server, validated the same way:
 
-Mod downloads need a factorio.com username and token (see factorio_secrets).
-They go into the request as query parameters, as the portal requires; the
-token is registered for log redaction and request errors are re-raised
-without the URL.
+* from the mod portal: ``sync`` fetches the configured mods (by name,
+  optionally pinned to a version) plus their required dependencies, picking
+  the newest release built for the installed Factorio version. This needs the
+  admin's factorio.com username and token (see factorio_secrets). They go into
+  the request as query parameters, as the portal requires; the token is
+  registered for log redaction and request errors are re-raised without the
+  URL.
+* as a zip: uploaded with Crafty's file manager into ``mods/``, or copied by
+  the admin into the drop folder ``mods-incoming/`` (``process_incoming``
+  validates it and moves it into ``mods/``).
+
+``validate_mod_zip`` checks a zip: one top folder with ``info.json``, an x.y.z
+version, a ``factorio_version``, the file named ``<name>_<version>.zip``.
+``write_mod_list`` keeps ``mods/mod-list.json`` in line with the config (a
+newly found valid zip is enabled unless the config disables it).
+``check_local_mods`` validates every zip in ``mods/`` and checks each enabled
+mod's ``factorio_version`` and dependencies against the installed server
+before it starts; Factorio would otherwise refuse to load and Crafty would
+restart it in a loop.
 """
 
 import re
 import json
+import shutil
 import hashlib
 import logging
 import zipfile
@@ -34,7 +42,8 @@ MOD_PORTAL_URL = "https://mods.factorio.com"
 # Shipped with the game; never downloaded.
 BUILTIN_MODS = {"base", "core"}
 EXPANSION_MODS = ("space-age", "quality", "elevated-rails")
-_ZIP_NAME = re.compile(r"^(?P<name>.+)_(?P<version>\d+\.\d+\.\d+)\.zip$")
+INCOMING_DIR = "mods-incoming"
+_VERSION = re.compile(r"^\d+\.\d+\.\d+$")
 _DEP = re.compile(
     r"^\s*(?P<prefix>\(\?\)|\?|!|~)?\s*(?P<name>[^<>=]+?)\s*"
     r"(?:(?P<op><=|>=|<|>|=)\s*(?P<version>\d+(?:\.\d+){1,2}))?\s*$"
@@ -142,46 +151,129 @@ def _version_satisfies(have: str, op: str | None, want: str | None) -> bool:
 
 
 # ---------------------------------------------------------------------- local
-def read_mod_info(path: Path) -> dict | None:
-    """info.json of a mod zip or directory."""
+class ModZipError(Exception):
+    """A zip is not a valid Factorio mod; the message says why."""
+
+
+def validate_mod_zip(path: Path) -> LocalMod:
+    """Check that a zip is a loadable Factorio mod: one top-level folder with
+    an info.json (name, x.y.z version, factorio_version), the file named
+    <name>_<version>.zip, no unsafe paths.
+
+    Raises:
+        ModZipError: with the reason.
+    """
+    path = Path(path)
+    if path.suffix != ".zip":
+        raise ModZipError(f"{path.name}: not a .zip file")
     try:
-        if path.is_dir():
-            with open(path / "info.json", "r", encoding="utf-8") as file:
-                return json.load(file)
         with zipfile.ZipFile(path) as archive:
-            for member in archive.namelist():
-                parts = member.split("/")
-                if len(parts) == 2 and parts[1] == "info.json":
-                    return json.loads(archive.read(member).decode("utf-8"))
-    except (OSError, ValueError, zipfile.BadZipFile, KeyError):
-        return None
-    return None
-
-
-def scan_mods(mods_dir: Path) -> dict[str, list[LocalMod]]:
-    """All mods in the mods directory, newest version first per name."""
-    found: dict[str, list[LocalMod]] = {}
-    if not mods_dir.is_dir():
-        return found
-    for path in mods_dir.iterdir():
-        if path.name.startswith(".") or not (path.suffix == ".zip" or path.is_dir()):
-            continue
-        info = read_mod_info(path)
-        if not info or "name" not in info or "version" not in info:
-            continue
-        deps = [parse_dependency(d) for d in info.get("dependencies", ["base"])]
-        found.setdefault(info["name"], []).append(
-            LocalMod(
-                name=info["name"],
-                version=info["version"],
-                factorio_version=str(info.get("factorio_version", "0.0")),
-                dependencies=[d for d in deps if d],
-                path=path,
-            )
+            names = archive.namelist()
+            for member in names:
+                if member.startswith("/") or ".." in member.split("/"):
+                    raise ModZipError(f"{path.name}: unsafe path {member!r} in zip")
+            tops = {member.split("/")[0] for member in names if member.strip("/")}
+            infos = [
+                member
+                for member in names
+                if member.count("/") == 1 and member.endswith("/info.json")
+            ]
+            if not infos:
+                raise ModZipError(
+                    f"{path.name}: no info.json in a top-level folder of the zip"
+                )
+            if len(tops) != 1:
+                raise ModZipError(f"{path.name}: the zip must hold exactly one folder")
+            info = json.loads(archive.read(infos[0]).decode("utf-8-sig"))
+    except (zipfile.BadZipFile, OSError):
+        raise ModZipError(f"{path.name}: not a readable zip file") from None
+    except (ValueError, UnicodeDecodeError):
+        raise ModZipError(f"{path.name}: info.json is not valid JSON") from None
+    if not isinstance(info, dict):
+        raise ModZipError(f"{path.name}: info.json is not a JSON object")
+    name, version = info.get("name"), info.get("version")
+    if not isinstance(name, str) or not name.strip():
+        raise ModZipError(f"{path.name}: info.json has no name")
+    if not isinstance(version, str) or not _VERSION.match(version):
+        raise ModZipError(f"{path.name}: info.json has no valid version (x.y.z)")
+    expected = f"{name}_{version}.zip"
+    if path.name != expected:
+        raise ModZipError(
+            f"{path.name}: info.json says {name} {version}, so the file must be "
+            f"named {expected}"
         )
-    for mods in found.values():
+    factorio_version = info.get("factorio_version")
+    if not isinstance(factorio_version, str) or not re.match(
+        r"^\d+\.\d+$", factorio_version
+    ):
+        raise ModZipError(f"{path.name}: info.json has no factorio_version")
+    deps = [parse_dependency(d) for d in info.get("dependencies", ["base"])]
+    return LocalMod(name, version, factorio_version, [d for d in deps if d], path)
+
+
+def scan_mods(mods_dir: Path) -> tuple[dict[str, list[LocalMod]], list[str]]:
+    """Valid mod zips in mods_dir (newest first per name), and problems."""
+    found: dict[str, list[LocalMod]] = {}
+    problems = []
+    if not mods_dir.is_dir():
+        return found, problems
+    for path in sorted(mods_dir.iterdir()):
+        if path.name.startswith(".") or path.suffix != ".zip":
+            continue
+        try:
+            mod = validate_mod_zip(path)
+        except ModZipError as why:
+            problems.append(f"Invalid mod zip in mods/: {why}")
+            continue
+        found.setdefault(mod.name, []).append(mod)
+    for name, mods in found.items():
         mods.sort(key=lambda mod: version_key(mod.version), reverse=True)
-    return found
+        if len(mods) > 1:
+            problems.append(
+                f"Mod {name} is in mods/ more than once ("
+                + ", ".join(mod.path.name for mod in mods)
+                + "); remove all but one."
+            )
+    return found, problems
+
+
+def process_incoming(server_path: Path, notify=None) -> list[str]:
+    """Move valid zips from the drop folder <server>/mods-incoming/ into mods/.
+
+    A previous version of the same mod moves to mods-incoming/replaced/, an
+    invalid zip to mods-incoming/rejected/ (nothing is deleted). Returns the
+    problems found.
+    """
+    notify = notify or (lambda message: None)
+    incoming = Path(server_path, INCOMING_DIR)
+    mods_dir = Path(server_path, "mods")
+    problems = []
+    if not incoming.is_dir():
+        return problems
+    mods_dir.mkdir(parents=True, exist_ok=True)
+    for path in sorted(incoming.iterdir()):
+        if not path.is_file() or path.name.startswith("."):
+            continue
+        try:
+            mod = validate_mod_zip(path)
+        except ModZipError as why:
+            rejected = incoming / "rejected"
+            rejected.mkdir(exist_ok=True)
+            shutil.move(str(path), str(rejected / path.name))
+            problems.append(f"Rejected {INCOMING_DIR}/{path.name}: {why}")
+            continue
+        found, _ = scan_mods(mods_dir)
+        for old in found.get(mod.name, []):
+            if old.path.name != path.name:
+                replaced = incoming / "replaced"
+                replaced.mkdir(exist_ok=True)
+                shutil.move(str(old.path), str(replaced / old.path.name))
+                notify(
+                    f"Mod {old.path.name} replaced; kept in {INCOMING_DIR}/replaced/"
+                )
+        shutil.move(str(path), str(mods_dir / path.name))
+        notify(f"Mod {mod.name} {mod.version} added to mods/")
+    return problems
 
 
 def read_mod_list(mods_dir: Path) -> dict[str, bool]:
@@ -194,15 +286,20 @@ def read_mod_list(mods_dir: Path) -> dict[str, bool]:
 
 
 def write_mod_list(mods_dir: Path, specs: list[ModSpec], expansion_enabled: bool):
-    """Update mod-list.json: configured mods as configured, base always on,
-    the expansion mods as configured, any other mod keeps its state."""
+    """Update mod-list.json: base always on, the expansion mods as configured,
+    configured mods as configured, a newly found valid zip enabled, any other
+    entry keeps its state."""
     mods_dir.mkdir(parents=True, exist_ok=True)
     current = read_mod_list(mods_dir)
+    found, _ = scan_mods(mods_dir)
+    for name in found:
+        current.setdefault(name, True)
     current["base"] = True
     for name in EXPANSION_MODS:
         current[name] = expansion_enabled
     for spec in specs:
-        current[spec.name] = spec.enabled
+        if spec.name not in BUILTIN_MODS:
+            current[spec.name] = spec.enabled
     ordered = ["base", *EXPANSION_MODS]
     ordered += sorted(name for name in current if name not in ordered)
     data = {"mods": [{"name": name, "enabled": current[name]} for name in ordered]}
@@ -212,23 +309,25 @@ def write_mod_list(mods_dir: Path, specs: list[ModSpec], expansion_enabled: bool
 
 
 def check_local_mods(mods_dir: Path, game_version: str) -> list[str]:
-    """Problems that would stop Factorio from loading the enabled mods."""
-    problems = []
+    """Problems that would stop Factorio from loading the enabled mods: invalid
+    zips, enabled mods without a zip, mods made for another Factorio version,
+    missing or conflicting dependencies."""
+    local, problems = scan_mods(mods_dir)
     enabled = {name for name, on in read_mod_list(mods_dir).items() if on}
-    local = scan_mods(mods_dir)
     present = {name: mods[0] for name, mods in local.items()}
     for name in sorted(enabled):
         if name in BUILTIN_MODS or name in EXPANSION_MODS:
             continue
         mod = present.get(name)
         if mod is None:
-            problems.append(f"Mod {name} is enabled but not in the mods folder.")
+            problems.append(f"Mod {name} is enabled but has no valid zip in mods/.")
             continue
         if not is_compatible(mod.factorio_version, game_version):
             problems.append(
                 f"Mod {name} {mod.version} is made for Factorio "
                 f"{mod.factorio_version}, but the server runs {game_version}. "
-                f"Pin Factorio to {series(mod.factorio_version)} or update the mod."
+                f"Pin Factorio to {series(mod.factorio_version)}, use a mod "
+                "version made for this Factorio, or disable the mod."
             )
         for dep in mod.dependencies:
             if dep.name in BUILTIN_MODS:
@@ -375,7 +474,7 @@ class ModManager:
         """
         report = SyncReport()
         mods_dir.mkdir(parents=True, exist_ok=True)
-        local = scan_mods(mods_dir)
+        local, _ = scan_mods(mods_dir)
         queue = [spec for spec in specs if spec.enabled]
         seen: set[str] = set()
         extra_enabled: list[ModSpec] = []
@@ -435,9 +534,15 @@ class ModManager:
                 continue
             try:
                 self.notify(f"Downloading mod {spec.name} {release['version']} ...")
-                self.portal.download(release, credentials, mods_dir)
+                target = self.portal.download(release, credentials, mods_dir)
             except ModPortalError as why:
                 report.problems.append(redact(str(why)))
+                continue
+            try:
+                validate_mod_zip(target)
+            except ModZipError as why:
+                target.unlink(missing_ok=True)
+                report.problems.append(f"Downloaded mod discarded: {why}")
                 continue
             for old in local.get(spec.name, []):
                 if old.path.name != release["file_name"] and old.path.is_file():

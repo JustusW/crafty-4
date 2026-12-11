@@ -183,3 +183,27 @@ def test_missing_install_is_explained(tmp_path):
     rt = runtime(path, tmp_path, messages=messages)
     assert rt.prepare_start(command(tmp_path)) is False
     assert any("not installed" in m for m in messages)
+
+
+def test_dropped_zip_is_taken_in_at_start(server, tmp_path):
+    (server / "mods-incoming" / f"{HIVE}_0.12.1.zip").write_bytes(
+        mod_zip(HIVE, "0.12.1", "2.0")
+    )
+    rt = runtime(server, tmp_path)
+
+    assert rt.prepare_start(command(tmp_path)) is True
+
+    assert (server / "mods" / f"{HIVE}_0.12.1.zip").is_file()
+    mods = json.loads((server / "mods" / "mod-list.json").read_text())["mods"]
+    assert {"name": HIVE, "enabled": True} in mods
+
+
+def test_broken_upload_blocks_start_with_reason(server, tmp_path):
+    (server / "mods" / "broken_1.0.0.zip").write_bytes(b"not a zip")
+    messages = []
+    popen = FakePopen()
+    rt = runtime(server, tmp_path, popen, messages)
+
+    assert rt.prepare_start(command(tmp_path)) is False
+    assert popen.calls == []
+    assert any("not a readable zip" in m for m in messages)
