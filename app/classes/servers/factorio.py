@@ -306,6 +306,23 @@ def render_runtime_settings(
     return warnings
 
 
+def status_info(server_path) -> dict:
+    """What Crafty's server header shows instead of a ping result: the
+    installed Factorio version and the name/description from
+    config/server-settings.json."""
+    version = FactorioInstaller.installed_version(server_path)
+    settings = _read_json(Path(server_path, CONFIG_DIR, "server-settings.json"), {})
+    if not isinstance(settings, dict):
+        settings = {}
+    name = str(settings.get("name") or "").strip()
+    description = str(settings.get("description") or "").strip()
+    text = " - ".join(part for part in (name, description) if part)
+    return {
+        "server_version": f"Factorio {version}" if version else False,
+        "server_description": text or False,
+    }
+
+
 # ---------------------------------------------------------------- the runtime
 class FactorioRuntime:
     """Start preparation, mod updates and map resets for one server.
@@ -349,12 +366,14 @@ class FactorioRuntime:
 
     # ---------------------------------------------------------------- helpers
     def credentials_status(self):
-        """(credentials, None, False) or (None, why there are none, whether a
-        file exists but was rejected)."""
-        return credentials_status(self.credentials_file)
+        """See factorio_secrets.CredentialsStatus; notes go to the terminal."""
+        status = credentials_status(self.credentials_file)
+        for note in status.notes:
+            self._warn(note)
+        return status
 
     def credentials(self):
-        return self.credentials_status()[0]
+        return self.credentials_status().credentials
 
     def game_version(self) -> str:
         version = FactorioInstaller.installed_version(self.server_path)
@@ -373,7 +392,7 @@ class FactorioRuntime:
         config = self.config()
         version = self.game_version()
         specs = mod_specs(config)
-        credentials, problem, _ = self.credentials_status()
+        credentials, problem, _, _ = self.credentials_status()
         report = self.mod_manager.sync(
             self.server_path / MODS_DIR,
             specs,
@@ -505,7 +524,7 @@ class FactorioRuntime:
             else:
                 if not target.is_absolute():
                     target = self.server_path / target
-                credentials, problem, rejected = self.credentials_status()
+                credentials, problem, rejected, _ = self.credentials_status()
                 warnings = render_runtime_settings(
                     self.server_path, target, credentials, problem
                 )

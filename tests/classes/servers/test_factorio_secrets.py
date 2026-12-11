@@ -105,11 +105,49 @@ def test_token_in_editable_settings_is_dropped(tmp_path):
 
 
 @posix_only
-def test_group_readable_credentials_are_refused(tmp_path):
+def test_group_readable_credentials_are_tightened_and_used(tmp_path, caplog):
+    """No pseudo-security: a 0644 file is fixed, not refused."""
     path = write_credentials(tmp_path / "creds.json", 0o644)
-    with pytest.raises(CredentialsError, match="chmod 600") as err:
-        load_credentials(path)
-    assert FAKE_TOKEN not in str(err.value)
+    caplog.set_level(logging.INFO)
+
+    creds = load_credentials(path)
+
+    assert creds is not None and creds.username == FAKE_USER
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    infos = [r.getMessage() for r in caplog.records if r.levelno == logging.INFO]
+    assert f"tightened {path} to 0600" in infos
+    assert not [r for r in caplog.records if r.levelno >= logging.WARNING]
+
+
+@posix_only
+def test_file_that_cannot_be_tightened_warns_and_is_still_used(
+    tmp_path, caplog, monkeypatch
+):
+    """Owned by someone else: chmod fails, the file is used with a WARNING."""
+    path = write_credentials(tmp_path / "creds.json", 0o644)
+    real_chmod = os.chmod
+
+    def refuse(target, mode, *args, **kwargs):
+        if str(target) == str(path):
+            raise PermissionError(1, "Operation not permitted")
+        return real_chmod(target, mode, *args, **kwargs)
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    caplog.set_level(logging.INFO)
+
+    status = credentials_status(path)
+
+    assert status.credentials is not None and status.problem is None
+    assert len(status.notes) == 1
+    note = status.notes[0]
+    assert "readable by others (mode 0644)" in note
+    assert "could not be tightened to 0600 (PermissionError" in note
+    assert "it is used anyway" in note
+    assert FAKE_TOKEN not in note
+    assert any(
+        r.levelno == logging.WARNING and "could not be tightened" in r.getMessage()
+        for r in caplog.records
+    )
 
 
 def test_malformed_credentials_do_not_echo_content(tmp_path):
@@ -225,11 +263,6 @@ def write_raw(path, text, mode=0o600):
     "text, mode, reason",
     [
         (
-            json.dumps({"username": FAKE_USER, "token": FAKE_TOKEN}),
-            0o644,
-            "is readable by others (mode 0644); chmod 600 it",
-        ),
-        (
             f'{{"username": "{FAKE_USER}", "token": "{FAKE_TOKEN}"',
             0o600,
             "is not valid JSON",
@@ -243,12 +276,12 @@ def write_raw(path, text, mode=0o600):
             "has an empty 'username'",
         ),
     ],
-    ids=["mode-0644", "invalid-json", "not-object", "no-token", "no-username", "empty"],
+    ids=["invalid-json", "not-object", "no-token", "no-username", "empty"],
 )
 def test_rejected_file_says_exactly_why(tmp_path, text, mode, reason):
     path = write_raw(tmp_path / "creds.json", text, mode)
 
-    credentials, problem, rejected = credentials_status(path)
+    credentials, problem, rejected, _ = credentials_status(path)
 
     assert credentials is None and rejected
     assert problem == f"the factorio.com credentials file {path} {reason}"
@@ -260,13 +293,13 @@ def test_unreadable_file_says_so(tmp_path):
     if os.geteuid() == 0:
         pytest.skip("root reads any file")
     path = write_raw(tmp_path / "creds.json", "{}", 0o000)
-    _, problem, rejected = credentials_status(path)
+    _, problem, rejected, _ = credentials_status(path)
     assert rejected
     assert problem.endswith("cannot be read (PermissionError)")
 
 
 def test_missing_file_is_not_a_rejection(tmp_path):
-    _, problem, rejected = credentials_status(tmp_path / "absent.json")
+    _, problem, rejected, _ = credentials_status(tmp_path / "absent.json")
     assert not rejected
     assert problem == (
         f"there is no factorio.com credentials file at {tmp_path / 'absent.json'}"
@@ -294,10 +327,34 @@ def make_runtime(tmp_path, creds_file, messages):
 
 
 @posix_only
-def test_public_listing_warning_names_the_real_reason(tmp_path, caplog):
-    """jim's finding: a 0644 file must not be reported as 'not configured', and
-    the reason must reach the terminal at WARNING."""
+def test_0644_file_keeps_public_listing_on(tmp_path, caplog):
+    """The owner's stance: a loose file mode must not switch the listing off.
+    The module tightens the file and lists the server."""
     creds_file = write_credentials(tmp_path / "creds.json", 0o644)
+    messages = []
+    _, rt, command = make_runtime(tmp_path, creds_file, messages)
+    caplog.set_level(logging.INFO)
+
+    assert rt.prepare_start(command)
+
+    settings = json.loads(
+        factorio.runtime_settings_path(tmp_path / "config", "srv").read_text()
+    )
+    assert settings["visibility"]["public"] is True
+    assert settings["token"] == FAKE_TOKEN
+    assert stat.S_IMODE(creds_file.stat().st_mode) == 0o600
+    assert not any("Public listing is off" in m for m in messages), messages
+    assert not any(m.startswith("WARNING") for m in messages), messages
+    assert any(
+        f"tightened {creds_file} to 0600" in r.getMessage() for r in caplog.records
+    )
+
+
+@posix_only
+def test_invalid_file_names_the_real_reason_in_the_listing_warning(tmp_path, caplog):
+    """jim's finding: a rejected file must not be reported as 'not configured',
+    and the reason must reach the terminal at WARNING."""
+    creds_file = write_raw(tmp_path / "creds.json", json.dumps({"username": "u"}))
     messages = []
     _, rt, command = make_runtime(tmp_path, creds_file, messages)
     caplog.set_level(logging.INFO)
@@ -306,12 +363,12 @@ def test_public_listing_warning_names_the_real_reason(tmp_path, caplog):
 
     expected = (
         f"WARNING: Public listing is off: the factorio.com credentials file "
-        f"{creds_file} is readable by others (mode 0644); chmod 600 it."
+        f"{creds_file} has no 'token'."
     )
     assert any(m.startswith(expected) for m in messages), messages
-    assert not any("not configured" in m or "is configured" in m for m in messages)
+    assert not any("is configured" in m for m in messages)
     warnings = [r for r in caplog.records if r.levelno == logging.WARNING]
-    assert any("readable by others (mode 0644)" in r.getMessage() for r in warnings)
+    assert any("has no 'token'" in r.getMessage() for r in warnings)
 
 
 def test_public_listing_warning_for_missing_file(tmp_path):
@@ -348,7 +405,7 @@ def test_rejected_file_is_reported_even_when_listing_is_off(tmp_path):
 
 @posix_only
 def test_missing_mod_names_the_credentials_reason(tmp_path):
-    creds_file = write_credentials(tmp_path / "creds.json", 0o644)
+    creds_file = write_raw(tmp_path / "creds.json", "{not json")
     messages = []
     server, rt, _ = make_runtime(tmp_path, creds_file, messages)
     config = json.loads((server / "crafty-factorio.json").read_text())
@@ -360,6 +417,6 @@ def test_missing_mod_names_the_credentials_reason(tmp_path):
     assert any(
         "some-mod is missing and cannot be downloaded: the factorio.com "
         "credentials file" in m
-        and "(mode 0644)" in m
+        and "is not valid JSON" in m
         for m in messages
     ), messages

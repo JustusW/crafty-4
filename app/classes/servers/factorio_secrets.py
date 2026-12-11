@@ -5,7 +5,8 @@ and the public server listing. They are a secret of the Crafty admin, so:
 
 * they are read only from a file the admin configures (never from the
   per-server directory, which users with file permissions can edit);
-* the file must not be readable by group or others (POSIX), like an ssh key;
+* a file readable by group or others is tightened to 0600 (POSIX); if Crafty
+  may not, it warns and still uses the file;
 * the token never goes on a command line, and every logging handler gets a
   filter that replaces it with ``***`` should it ever reach a log record;
 * exceptions that could carry a URL with the token are re-raised redacted.
@@ -21,6 +22,7 @@ import stat
 import logging
 import threading
 from pathlib import Path
+from typing import NamedTuple
 
 logger = logging.getLogger(__name__)
 
@@ -146,17 +148,42 @@ def credentials_path(helper=None) -> Path:
     return Path(DEFAULT_CREDENTIALS_NAME)
 
 
-def load_credentials(path) -> FactorioCredentials | None:
+def _tighten(path: Path, mode: int, notes: list) -> None:
+    """Make the file 0600 if the Crafty user may; otherwise warn and go on.
+
+    The file is used either way: switching features off over a file mode
+    would protect nothing (anyone who could read it already has).
+    """
+    try:
+        os.chmod(path, 0o600)
+    except OSError as why:
+        owner = getattr(path.stat(), "st_uid", "?")
+        message = (
+            f"the factorio.com credentials file {path} is readable by others "
+            f"(mode {mode:04o}) and could not be tightened to 0600 "
+            f"({type(why).__name__}; owner uid {owner}, Crafty runs as uid "
+            f"{os.getuid()}); it is used anyway, chmod 600 it as its owner"
+        )
+        logger.warning(message)
+        notes.append(message)
+        return
+    logger.info("tightened %s to 0600", path)
+
+
+def load_credentials(path, notes: list | None = None) -> FactorioCredentials | None:
     """Read the credentials file.
 
     Returns None when no file is configured or present (mod downloads and the
-    public listing are then unavailable, everything else still works).
+    public listing are then unavailable, everything else still works). A file
+    readable by others is tightened to 0600 and used; if that is not
+    possible, a warning is added to ``notes`` and the file is still used.
 
     Raises:
-        CredentialsError: the file exists but is not used; the message says
-            why (mode, unreadable, invalid JSON, missing username or token)
-            and never contains the file's content.
+        CredentialsError: the file cannot work (unreadable, invalid JSON,
+            missing username or token). The message never contains the
+            file's content.
     """
+    notes = notes if notes is not None else []
     if not path:
         return None
     path = Path(path)
@@ -166,9 +193,7 @@ def load_credentials(path) -> FactorioCredentials | None:
     if os.name == "posix":
         mode = stat.S_IMODE(path.stat().st_mode)
         if mode & (stat.S_IRWXG | stat.S_IRWXO):
-            raise CredentialsError(
-                f"{where} is readable by others (mode {mode:04o}); chmod 600 it"
-            )
+            _tighten(path, mode, notes)
     try:
         with open(path, "r", encoding="utf-8") as file:
             text = file.read()
@@ -193,15 +218,28 @@ def load_credentials(path) -> FactorioCredentials | None:
     return FactorioCredentials(values["username"], values["token"])
 
 
-def credentials_status(path) -> tuple[FactorioCredentials | None, str | None, bool]:
-    """(credentials, None, False) when usable; otherwise (None, why, rejected)
-    where rejected is True when a file exists but is not used."""
+class CredentialsStatus(NamedTuple):
+    """credentials, or None with the reason; rejected is True when a file
+    exists but cannot work; notes are warnings about a file that is used."""
+
+    credentials: FactorioCredentials | None
+    problem: str | None
+    rejected: bool
+    notes: list
+
+
+def credentials_status(path) -> CredentialsStatus:
     if not path:
-        return None, "no factorio.com credentials file is configured", False
+        return CredentialsStatus(
+            None, "no factorio.com credentials file is configured", False, []
+        )
+    notes: list = []
     try:
-        credentials = load_credentials(path)
+        credentials = load_credentials(path, notes)
     except CredentialsError as why:
-        return None, str(why), True
+        return CredentialsStatus(None, str(why), True, notes)
     if credentials is None:
-        return None, f"there is no factorio.com credentials file at {path}", False
-    return credentials, None, False
+        return CredentialsStatus(
+            None, f"there is no factorio.com credentials file at {path}", False, []
+        )
+    return CredentialsStatus(credentials, None, False, notes)

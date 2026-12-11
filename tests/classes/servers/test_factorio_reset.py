@@ -229,3 +229,24 @@ def test_reset_of_stopped_server_says_it_stays_stopped(server, tmp_path):
     srv = FakeServer(running=False)
     rt.map_reset(srv.is_running, srv.stop, srv.start)
     assert messages[-1] == "Map reset done; the server was stopped and stays stopped."
+
+
+def test_header_shows_version_and_listing_text(server):
+    """Instead of 'Unable To Connect': the installed version and the
+    name/description from config/server-settings.json."""
+    path = server / "config" / "server-settings.json"
+    settings = json.loads(path.read_text())
+    settings["description"] = "Hive Mind weekly"
+    path.write_text(json.dumps(settings))
+
+    info = factorio.status_info(server)
+
+    assert info == {
+        "server_version": "Factorio 2.0.77",
+        "server_description": "Test - Hive Mind weekly",
+    }
+
+
+def test_header_without_install_falls_back(tmp_path):
+    info = factorio.status_info(tmp_path)
+    assert info == {"server_version": False, "server_description": False}

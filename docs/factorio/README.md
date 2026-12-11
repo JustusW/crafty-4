@@ -148,8 +148,13 @@ address.
    Crafty never reads the location from the server directory, because anyone
    with file permissions for the server can edit that directory.
 
-3. Crafty refuses a file that group or others can read. It tells you to run
-   `chmod 600` on it.
+3. If group or others can read the file, Crafty tightens it to 0600 itself
+   and logs one INFO line, `tightened <path> to 0600`. If Crafty may not
+   change the mode because another user owns the file, it shows a WARNING
+   with the reason in the server terminal and still uses the file. A loose
+   file mode never switches a feature off. A file that cannot work is
+   reported in the terminal with the exact reason, and the listing stays
+   off: unreadable, invalid JSON, or a missing or empty username or token.
 
 How the token is protected:
 
@@ -198,9 +203,10 @@ start command in *Config*.
 
 ## Not covered (yet)
 
-- Player list and server version in the stats panel. Factorio has no query
-  protocol that Crafty could ping, so the panel shows "Unable to connect".
-  The console commands `/players` and `/version` work.
+- The player list in the stats panel. Factorio has no query protocol that
+  Crafty could ping. The header shows the installed version and the
+  name/description from `config/server-settings.json` instead. The console
+  command `/players` works.
 - Importing an existing Factorio server from a zip. Instead, create a server
   and copy the save into `saves/`.
 - The `[Crafty]` messages from a reset scroll out of the terminal when the

@@ -28,7 +28,11 @@ from app.classes.helpers.file_helpers import FileHelpers
 from app.classes.helpers.helpers import Helpers
 from app.classes.installers.hytale import FAILURE_TRANSLATION_KEYS, InstallerResult
 from app.classes.installers.factorio import FactorioInstallError
-from app.classes.servers.factorio import FactorioError, FactorioRuntime
+from app.classes.servers.factorio import (
+    FactorioError,
+    FactorioRuntime,
+    status_info as factorio_status_info,
+)
 from app.classes.servers.factorio_secrets import credentials_path, redact
 from app.classes.models.management import HelpersManagement, HelpersWebhooks
 from app.classes.models.server_permissions import (
@@ -1921,6 +1925,11 @@ class ServerInstance:
         if int_mc_ping:
             int_data = True
             ping_data = Stats.parse_ping(ping_mode, int_mc_ping)
+        if server_type == "factorio":
+            # No query protocol: show what the install and settings say.
+            ping_data = factorio_status_info(
+                Helpers.get_os_understandable_path(server["path"])
+            )
         # Makes sure we only show stats when a server is online
         # otherwise people have gotten confused.
         if self.check_running():
@@ -2047,6 +2056,10 @@ class ServerInstance:
         if int_mc_ping:
             ping_data = Stats.parse_ping(ping_mode, int_mc_ping)
             int_data = True
+        if server_type == "factorio":
+            ping_data = factorio_status_info(
+                Helpers.get_os_understandable_path(server_dt["path"])
+            )
         # Makes sure we only show stats when a server is online
         # otherwise people have gotten confused.
         if self.check_running():
