@@ -64,8 +64,11 @@ def test_install_verifies_and_extracts(tmp_path, archives):
     assert FactorioInstaller.installed_version(tmp_path) == "2.0.77"
     exe = tmp_path / "factorio" / "bin" / "x64" / "factorio"
     assert exe.is_file()
-    # example map configs are seeded for the admin
-    assert (tmp_path / "config" / "map-gen-settings.json").is_file()
+    # example configs are references only: never active map settings
+    assert (
+        tmp_path / "config" / "examples" / "map-gen-settings.example.json"
+    ).is_file()
+    assert not (tmp_path / "config" / "map-gen-settings.json").exists()
     assert not (tmp_path / ".factorio-download.tar.xz").exists()
     assert any("verified" in m for m in messages)
 

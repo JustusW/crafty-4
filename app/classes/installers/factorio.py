@@ -223,13 +223,20 @@ class FactorioInstaller:
 
     @staticmethod
     def _seed_example_configs(server_path: Path):
-        """Copy Factorio's own example map configs if the admin has none yet."""
-        config_dir = server_path / "config"
-        config_dir.mkdir(exist_ok=True)
-        for example, target in (
-            ("map-gen-settings.example.json", "map-gen-settings.json"),
-            ("map-settings.example.json", "map-settings.json"),
+        """Copy the installed version's example configs to config/examples/.
+
+        They are references only and are refreshed on every install: the keys
+        change between Factorio versions, so a copy made from one version can
+        break map creation on another. The admin customises a map by copying
+        one to config/map-gen-settings.json or config/map-settings.json.
+        """
+        examples = server_path / "config" / "examples"
+        examples.mkdir(parents=True, exist_ok=True)
+        for name in (
+            "map-gen-settings.example.json",
+            "map-settings.example.json",
+            "server-settings.example.json",
         ):
-            source = server_path / FACTORIO_DIR / "data" / example
-            if source.is_file() and not (config_dir / target).exists():
-                shutil.copyfile(source, config_dir / target)
+            source = server_path / FACTORIO_DIR / "data" / name
+            if source.is_file():
+                shutil.copyfile(source, examples / name)

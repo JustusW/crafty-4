@@ -5,8 +5,10 @@ Server directory layout (``<server>`` is Crafty's server directory)::
     <server>/factorio/                 headless build, replaced on update
     <server>/config/config.ini         Factorio paths (write-data = <server>)
     <server>/config/server-settings.json   name, description, visibility, ...
-    <server>/config/map-gen-settings.json  map generation (used on new maps)
-    <server>/config/map-settings.json      map settings (used on new maps)
+    <server>/config/map-gen-settings.json  optional map generation for new maps
+    <server>/config/map-settings.json      optional map settings for new maps
+    <server>/config/examples/          the installed version's examples (refreshed
+                                       on every install; copy one to customise)
     <server>/crafty-factorio.json      module settings: version pin, mods, reset
     <server>/saves/                    the current map (+ autosaves)
     <server>/mods/                     mods and mod-list.json (upload zips here)
